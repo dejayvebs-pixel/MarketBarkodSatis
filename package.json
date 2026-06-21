@@ -1,0 +1,53 @@
+{
+  "name": "marketbarkodsatis",
+  "version": "2.7.5",
+  "description": "Profesyonel Market Barkod Satış ve Stok Yönetim Yazılımı",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --windows",
+    "set-branch": "node \"C:\\Users\\Yusuf\\.gemini\\antigravity-ide\\brain\\05aa0d3e-c6a8-4b4b-8919-57acbc745bbc\\scratch\\set_default_branch.js\"",
+    "check-branch": "node check_default_branch.js"
+  },
+  "keywords": [],
+  "author": "De-Ja Yazılım Sistemleri",
+  "license": "ISC",
+  "type": "commonjs",
+  "build": {
+    "appId": "com.dejayazilim.marketpos",
+    "productName": "De-Ja Market Yazılımları",
+    "copyright": "Copyright © 2026 De-Ja Yazılım Sistemleri",
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "publisherName": "De-Ja Yazılım Sistemleri"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "De-Ja Market Yazılımları"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "dejayvebs-pixel",
+        "repo": "MarketBarkodSatis"
+      }
+    ]
+  },
+  "devDependencies": {
+    "electron": "^30.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "internal-ip": "^6.2.0",
+    "socket.io": "^4.8.3",
+    "xlsx": "^0.18.5"
+  }
+}

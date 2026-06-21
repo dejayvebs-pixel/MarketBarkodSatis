@@ -1,0 +1,9 @@
+node_modules/
+dist/
+debug.txt
+debug_branch.txt
+debug_set_branch.txt
+find_node.ps1
+check_default_branch.js
+push.bat
+build_and_upload.bat

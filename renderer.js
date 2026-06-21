@@ -1,0 +1,6448 @@
+// Market POS - Robust Unified Renderer
+const { ipcRenderer } = require('electron');
+
+if (!window.JsBarcode) {
+    try {
+        window.JsBarcode = require('./assets/js/JsBarcode.all.min.js');
+    } catch (e) {
+        console.error("Failed to require JsBarcode:", e);
+    }
+}
+
+// 1. GLOBAL ERROR HANDLING
+window.onerror = (msg, url, line) => {
+    console.error(`Error: ${msg} at ${line}`);
+    alert(`Bir hata oluştu: ${msg}\nSatır: ${line}`);
+    return false;
+};
+
+// 2. MODULE IMPORTS
+let utils, notifs, cartManager, invManager, uiManager, actions;
+try {
+    utils = require('./js/utils');
+    notifs = require('./js/notifications');
+    cartManager = require('./js/cart');
+    invManager = require('./js/inventory');
+    uiManager = require('./js/ui');
+    actions = require('./js/actions');
+} catch (e) {
+    alert("Modül yükleme hatası: " + e.message);
+}
+
+// 3. GLOBAL STATE
+let dbProducts = [];
+let quickGroups = { "Genel": [] };
+let activeSettingsGroup = "Genel";
+let currentKdvRate = 18;
+let inventoryPage = 1;
+let currentFilters = { query: '', stockStatus: 'all', category: 'all', dateRange: 'all', sortCol: 'createdAt', sortDir: 'desc', minPrice: '', maxPrice: '' };
+let currentExtraBarcodes = [];
+let touchQuantityMultiplier = 1;
+let numpadBuffer = "";
+let isRefundMode = false;
+let suspendedCarts = [];
+try {
+    suspendedCarts = JSON.parse(localStorage.getItem('suspendedCarts')) || [];
+} catch (e) {
+    suspendedCarts = [];
+}
+let selectedProductsForLabel = new Set();
+let cashiers = [];
+let activeCashierName = '';
+let dbInvoices = [];
+let currentInvoiceFilters = { query: '' };
+let invoiceItems = [];
+
+// ---------------------------------------------------------
+// 4. EXPOSED FUNCTIONS (Attach to window for HTML access)
+// ---------------------------------------------------------
+
+window.renderReports = async () => {
+    try {
+        const sales = await ipcRenderer.invoke('get-sales') || [];
+        const filterVal = document.getElementById('report-period-filter')?.value || '7days';
+        const cashierFilterVal = document.getElementById('report-cashier-filter')?.value || 'all';
+        const paymentFilterVal = document.getElementById('report-payment-filter')?.value || 'all';
+        
+        // Dynamically populate report-cashier-filter options while preserving selection
+        const cashierFilter = document.getElementById('report-cashier-filter');
+        if (cashierFilter) {
+            const currentSelected = cashierFilter.value || 'all';
+            const salesCashiers = [...new Set(sales.map(s => s.cashier).filter(Boolean))];
+            const registeredCashiers = cashiers.map(c => c.name);
+            const allCashierNames = [...new Set([...registeredCashiers, ...salesCashiers])].sort();
+            
+            let optionsHtml = `<option value="all" ${currentSelected === 'all' ? 'selected' : ''}>Tümü</option>`;
+            allCashierNames.forEach(name => {
+                optionsHtml += `<option value="${name}" ${currentSelected === name ? 'selected' : ''}>${name}</option>`;
+            });
+            optionsHtml += `<option value="no_cashier" ${currentSelected === 'no_cashier' ? 'selected' : ''}>Kasiyersiz İşlemler</option>`;
+            
+            cashierFilter.innerHTML = optionsHtml;
+        }
+
+        // Date range filtering
+        const now = new Date();
+        let startDate = new Date();
+        if (filterVal === 'today') {
+            startDate.setHours(0, 0, 0, 0);
+        } else if (filterVal === 'yesterday') {
+            startDate.setDate(startDate.getDate() - 1);
+            startDate.setHours(0, 0, 0, 0);
+            now.setDate(now.getDate() - 1);
+            now.setHours(23, 59, 59, 999);
+        } else if (filterVal === '3days') {
+            startDate.setDate(startDate.getDate() - 3);
+            startDate.setHours(0, 0, 0, 0);
+        } else if (filterVal === '7days') {
+            startDate.setDate(startDate.getDate() - 7);
+            startDate.setHours(0, 0, 0, 0);
+        }
+
+        let filteredSales = sales.filter(x => {
+            if (!x.timestamp) return false;
+            const d = new Date(x.timestamp);
+            return d >= startDate && d <= now;
+        });
+
+        // Cashier filtering
+        if (cashierFilterVal === 'no_cashier') {
+            filteredSales = filteredSales.filter(x => !x.cashier);
+        } else if (cashierFilterVal !== 'all') {
+            filteredSales = filteredSales.filter(x => x.cashier === cashierFilterVal);
+        }
+
+        // Payment Method filtering
+        if (paymentFilterVal !== 'all') {
+            filteredSales = filteredSales.filter(x => {
+                const method = x.paymentMethod || 'Nakit';
+                if (paymentFilterVal === 'Nakit') {
+                    return method === 'Nakit' || method === 'Nakit (İADE)';
+                }
+                if (paymentFilterVal === 'POS') {
+                    return method === 'POS' || method === 'POS (İADE)';
+                }
+                if (paymentFilterVal === 'Nakit+POS') {
+                    return method.includes('Nakit+POS');
+                }
+                if (paymentFilterVal === 'Veresiye') {
+                    return method.includes('Veresiye');
+                }
+                return true;
+            });
+        }
+
+        // Summary Calculations
+        const totalSalesSum = filteredSales.reduce((sum, x) => sum + (x.total_amount || 0), 0);
+        const totalSalesCount = filteredSales.length;
+        const totalItemsCount = filteredSales.reduce((sum, x) => {
+            const items = x.items || [];
+            return sum + items.reduce((iSum, i) => iSum + (parseFloat(i.quantity) || 0), 0);
+        }, 0);
+
+        // Update UI Cards
+        const revEl = document.getElementById('report-total-sales');
+        const cntEl = document.getElementById('report-total-count');
+        const itemEl = document.getElementById('report-total-items');
+        const reportDateEl = document.getElementById('report-date');
+
+        if (revEl) revEl.textContent = `${totalSalesSum.toFixed(2)} ₺`;
+        if (cntEl) cntEl.textContent = totalSalesCount;
+        if (itemEl) itemEl.textContent = totalItemsCount.toLocaleString('tr-TR', { maximumFractionDigits: 2 });
+        
+        if (reportDateEl) {
+            const dateOpts = { day: 'numeric', month: 'short' };
+            reportDateEl.textContent = `${startDate.toLocaleDateString('tr-TR', dateOpts)} - ${now.toLocaleDateString('tr-TR', dateOpts)}`;
+        }
+
+        // Render Table List
+        const list = document.getElementById('report-sales-list');
+        if (list) {
+            const sortedSales = [...filteredSales].reverse();
+            if (sortedSales.length === 0) {
+                list.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">Seçilen kriterlerde hiçbir satış bulunamadı.</td></tr>';
+            } else {
+                list.innerHTML = sortedSales.map(sale => {
+                    const timeStr = sale.timestamp ? new Date(sale.timestamp).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '--:--';
+                    const dateStr = sale.timestamp ? new Date(sale.timestamp).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
+                    const totalQty = (sale.items || []).reduce((sum, i) => sum + (parseFloat(i.quantity) || 0), 0);
+                    return `
+                        <tr>
+                            <td>
+                                <div style="font-weight:600; color:var(--text-main); font-size:13px;">${timeStr}</div>
+                                <div style="font-size:10px; color:var(--text-muted);">${dateStr}</div>
+                            </td>
+                            <td style="font-family:monospace; font-weight:600; font-size:13px;">#${sale.id.toString().slice(-6)}</td>
+                            <td style="font-size:12px; color:var(--text-main); font-weight:500;">
+                                <div>${sale.cashier || 'Kasiyersiz'}</div>
+                                <div style="font-size:10px; color:var(--text-muted); font-weight:600; text-transform:uppercase;">${sale.paymentMethod || 'Nakit'}</div>
+                            </td>
+                            <td>
+                                <span class="badge badge-success" style="font-size:11px; padding:2px 6px;">${(sale.items || []).length} Çeşit</span>
+                                <span style="font-size:11px; color:var(--text-muted); margin-left:4px;">(${totalQty} Ürün)</span>
+                            </td>
+                            <td style="font-weight:700; color:var(--primary-color); font-size:13px;">${(sale.total_amount || 0).toFixed(2)} ₺</td>
+                            <td>
+                                <button onclick="window.viewSaleDetails(${sale.id})" class="btn-icon" title="Fişi Görüntüle" style="background:rgba(99, 102, 241, 0.1); color:var(--primary-color); width:28px; height:28px; border-radius:6px;">
+                                    <span class="material-symbols-rounded" style="font-size:16px;">receipt</span>
+                                </button>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+        }
+    } catch(e) {
+        console.error("Report render error:", e);
+    }
+};
+
+let currentViewedSale = null;
+window.viewSaleDetails = async (saleId) => {
+    try {
+        const sales = await ipcRenderer.invoke('get-sales');
+        const sale = sales.find(s => s.id === saleId);
+        if (!sale) return;
+        currentViewedSale = sale;
+        
+        document.getElementById('receipt-business-name').textContent = localStorage.getItem('businessName') || 'MARKET';
+        
+        const addressEl = document.getElementById('receipt-business-address');
+        if (addressEl) {
+            const businessAddress = localStorage.getItem('businessAddress') || '';
+            if (businessAddress) {
+                addressEl.textContent = businessAddress;
+                addressEl.style.display = 'block';
+            } else {
+                addressEl.style.display = 'none';
+            }
+        }
+        
+        document.getElementById('receipt-date').textContent = new Date(sale.timestamp).toLocaleString('tr-TR');
+        
+        const cashierEl = document.getElementById('receipt-cashier');
+        if (cashierEl) {
+            cashierEl.textContent = `Kasiyer: ${sale.cashier || 'Kasiyersiz İşlem'}`;
+        }
+        
+        const paymentEl = document.getElementById('receipt-payment-method');
+        if (paymentEl) {
+            paymentEl.textContent = `Ödeme: ${sale.paymentMethod || 'Nakit'}`;
+        }
+        
+        let subtotal = 0;
+        let kdvTotal = 0;
+        sale.items.forEach(item => {
+            const itemTotal = item.quantity * item.price;
+            const kdvRate = item.kdv !== undefined ? item.kdv : 18;
+            const itemBase = itemTotal / (1 + kdvRate / 100);
+            const itemKdv = itemTotal - itemBase;
+            subtotal += itemBase;
+            kdvTotal += itemKdv;
+        });
+
+        const subtotalEl = document.getElementById('receipt-subtotal');
+        if (subtotalEl) subtotalEl.textContent = `${subtotal.toFixed(2)} ₺`;
+
+        const kdvTotalEl = document.getElementById('receipt-kdv-total');
+        if (kdvTotalEl) kdvTotalEl.textContent = `${kdvTotal.toFixed(2)} ₺`;
+
+        document.getElementById('receipt-total').textContent = `${sale.total_amount.toFixed(2)} ₺`;
+        
+        const list = document.getElementById('receipt-items-list');
+        list.innerHTML = sale.items.map(item => `
+            <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border-color); font-size: 13px;">
+                <div style="flex: 2; font-weight: 600; color: var(--text-main) !important; text-align: left;">
+                    ${item.name}
+                </div>
+                <div style="flex: 1; text-align: center; color: var(--text-muted) !important; font-size: 12px; align-self: center;">${item.quantity} x ${item.price.toFixed(2)} ₺</div>
+                <div style="flex: 1; text-align: right; font-weight: 700; color: var(--text-main) !important; align-self: center;">${(item.quantity * item.price).toFixed(2)} ₺</div>
+            </div>
+        `).join('');
+        
+        document.getElementById('sale-details-modal').classList.add('active');
+    } catch(e) { console.error(e); }
+};
+
+window.addByBarcode = (bc) => handleBarcode(bc);
+window.updateQty = (idx, d) => { cartManager.changeQty(idx, d); renderCart(); };
+window.deleteFromCart = (idx) => { cartManager.removeFromCart(idx); renderCart(); };
+window.setCartItemQty = (idx, val) => {
+    const qty = parseFloat(val) || 0;
+    cartManager.setQty(idx, qty);
+    renderCart();
+};
+window.setCartItemQtyLive = (idx, val) => {
+    const qty = parseFloat(val) || 0;
+    const cart = cartManager.getCart();
+    if (cart[idx]) {
+        cart[idx].quantity = qty;
+    }
+    const totals = cartManager.calculateTotals(currentKdvRate);
+    const cartItems = document.querySelectorAll('#cart-items-list .cart-item');
+    if (cartItems[idx] && cart[idx]) {
+        const totalPriceEl = cartItems[idx].querySelector('.total-price');
+        if (totalPriceEl) {
+            totalPriceEl.textContent = `${(cart[idx].price * qty).toFixed(2)} ₺`;
+        }
+    }
+    const subtotalEl = document.getElementById('subtotal');
+    const taxEl = document.getElementById('tax');
+    const taxLabelEl = document.getElementById('tax-label');
+    const totalEl = document.getElementById('total-amount');
+    if (subtotalEl) subtotalEl.textContent = `${totals.subtotal.toFixed(2)} ₺`;
+    if (taxEl) taxEl.textContent = `${totals.tax.toFixed(2)} ₺`;
+    if (totalEl) totalEl.textContent = `${totals.total.toFixed(2)} ₺`;
+    
+    let labelText = `KDV (%${currentKdvRate})`;
+    if (cart.length > 0) {
+        const distinctKdvRates = [...new Set(cart.map(item => item.kdv !== undefined ? item.kdv : currentKdvRate))].sort((a, b) => a - b);
+        if (distinctKdvRates.length === 1) {
+            labelText = `KDV (%${distinctKdvRates[0]})`;
+        } else {
+            labelText = `KDV (Çoklu: %${distinctKdvRates.join(', %')})`;
+        }
+    }
+    if (taxLabelEl) taxLabelEl.textContent = labelText;
+};
+window.editProduct = (bc) => openProductModal(bc);
+window.deleteProduct = async (bc) => { 
+    if (!isActiveCashierAdmin()) {
+        utils.showToast("Ürün silmek için yönetici yetkisi gerekiyor.", "warning");
+        return;
+    }
+    if (await actions.deleteProduct(bc)) { 
+        selectedProductsForLabel.delete(bc); 
+        reloadData(); 
+    } 
+};
+window.removeExtraBarcode = (i) => { currentExtraBarcodes.splice(i, 1); renderExtraBarcodes(); };
+
+window.printReceipt = () => {
+    if (currentViewedSale) {
+        window.printThermalReceipt(currentViewedSale);
+    } else {
+        utils.showToast("Yazdırılacak satış seçilmedi.", "warning");
+    }
+};
+
+window.printThermalReceipt = async (sale) => {
+    try {
+        const businessName = localStorage.getItem('businessName') || 'MARKET';
+        const businessAddress = localStorage.getItem('businessAddress') || '';
+        const cashierName = sale.cashier || localStorage.getItem('userName') || 'Kasiyer';
+        const paymentMethod = sale.paymentMethod || 'Nakit';
+        
+        // Ensure values are formatted safely and fallback correctly
+        const totalAmount = typeof sale.total_amount === 'number' ? sale.total_amount : parseFloat(sale.total_amount || 0);
+        const saleId = sale.id ? sale.id.toString() : '';
+        
+        let veresiyeInfoHtml = '';
+        if (paymentMethod.startsWith('Veresiye')) {
+            const nameMatch = paymentMethod.match(/Veresiye \(([^)]+)\)/);
+            const customerName = nameMatch ? nameMatch[1] : '';
+            if (customerName) {
+                try {
+                    const customersList = await ipcRenderer.invoke('get-customers') || [];
+                    const customer = customersList.find(c => c.name === customerName);
+                    if (customer) {
+                        const currentBalance = customer.balance || 0;
+                        const addedAmt = totalAmount;
+                        const oldBalance = currentBalance - addedAmt;
+                        veresiyeInfoHtml = `
+                            <div style="border-top: 1px dashed #000000; padding-top: 6px; margin-top: 6px; font-size: 10px; font-weight: bold !important; line-height: 1.3;">
+                                <div style="display: flex; justify-content: space-between;"><span>VERESİYE HESAP DETAYI</span><span></span></div>
+                                <div style="display: flex; justify-content: space-between;"><span>Müşteri:</span><span>${customerName}</span></div>
+                                <div style="display: flex; justify-content: space-between;"><span>Eski Borç:</span><span>${oldBalance.toFixed(2)} ₺</span></div>
+                                <div style="display: flex; justify-content: space-between;"><span>Eklenen Borç:</span><span>${addedAmt.toFixed(2)} ₺</span></div>
+                                <div style="display: flex; justify-content: space-between;"><span>Güncel Borç:</span><span>${currentBalance.toFixed(2)} ₺</span></div>
+                            </div>
+                        `;
+                    }
+                } catch(e) {
+                    console.error("Failed to fetch customer for receipt:", e);
+                }
+            }
+        }
+        const items = sale.items || [];
+        
+        let subtotal = 0;
+        let kdvTotal = 0;
+        items.forEach(item => {
+            const itemTotal = item.quantity * item.price;
+            const kdvRate = item.kdv !== undefined ? item.kdv : 18;
+            const itemBase = itemTotal / (1 + kdvRate / 100);
+            const itemKdv = itemTotal - itemBase;
+            subtotal += itemBase;
+            kdvTotal += itemKdv;
+        });
+        
+        // Generate beautiful 100% responsive high-contrast thermal receipt HTML
+        let html = `
+        <!DOCTYPE html>
+        <html lang="tr" style="color-scheme: light !important; background: #ffffff !important; color: #000000 !important;">
+        <head>
+            <meta charset="utf-8">
+            <style>
+                * {
+                    color: #000000 !important;
+                    background-color: transparent !important;
+                    box-sizing: border-box;
+                    -webkit-font-smoothing: none !important;
+                    font-smoothing: none !important;
+                    text-rendering: optimizeSpeed !important;
+                }
+                html, body {
+                    background: #ffffff !important;
+                    color: #000000 !important;
+                    margin: 0;
+                    padding: 2px 4px;
+                    width: 250px !important;
+                    max-width: 250px !important;
+                    font-family: Arial, Helvetica, sans-serif;
+                    font-size: 11px;
+                    font-weight: bold !important; /* Force bold for high print density */
+                    line-height: 1.4;
+                    box-sizing: border-box;
+                }
+                @page {
+                    size: auto;
+                    margin: 0;
+                }
+                .text-center {
+                    text-align: center;
+                }
+                .text-right {
+                    text-align: right;
+                }
+                .bold {
+                    font-weight: bold !important;
+                }
+                .business-title {
+                    font-size: 13px;
+                    font-weight: bold !important;
+                    margin-bottom: 2px;
+                    text-transform: uppercase;
+                    color: #000000 !important;
+                }
+                .divider {
+                    border-top: 2px dashed #000000; /* Thicker dashed line for visible separator */
+                    margin: 8px 0;
+                }
+                .info-table, .items-table {
+                    width: 100%;
+                    border-collapse: collapse;
+                }
+                .info-table td {
+                    font-size: 10px;
+                    padding: 2px 0;
+                    color: #000000 !important;
+                    font-weight: bold !important;
+                }
+                .items-table th {
+                    border-bottom: 2px dashed #000000;
+                    text-align: left;
+                    font-size: 9px;
+                    padding-bottom: 4px;
+                    color: #000000 !important;
+                    font-weight: bold !important;
+                }
+                .items-table td {
+                    padding: 4px 0;
+                    vertical-align: top;
+                    font-size: 9px;
+                    color: #000000 !important;
+                    font-weight: bold !important;
+                }
+                .total-row {
+                    font-size: 13px;
+                    font-weight: bold !important;
+                    margin-top: 10px;
+                    display: flex;
+                    justify-content: space-between;
+                    border-top: 2px dashed #000000;
+                    padding-top: 8px;
+                    color: #000000 !important;
+                }
+                .footer {
+                    font-size: 12px;
+                    margin-top: 20px;
+                    text-align: center;
+                    color: #000000 !important;
+                    font-weight: bold !important;
+                }
+            </style>
+        </head>
+        <body>
+            <div class="text-center">
+                <div class="business-title">${businessName}</div>
+                ${businessAddress ? `<div style="font-size: 9px; color: #000000 !important; font-weight: bold !important; margin-top: 1px; margin-bottom: 3px; word-break: break-word; line-height: 1.2;">${businessAddress}</div>` : ''}
+                <div style="font-size: 11px; text-transform: uppercase; margin-bottom: 4px; color: #000000 !important; font-weight: bold !important;">Fiş / Satış Belgesi</div>
+            </div>
+            
+            <div class="divider"></div>
+            
+            <table class="info-table">
+                <tr>
+                    <td class="bold">Tarih:</td>
+                    <td class="text-right">${new Date(sale.timestamp).toLocaleString('tr-TR')}</td>
+                </tr>
+                <tr>
+                    <td class="bold">Fiş No:</td>
+                    <td class="text-right">#${saleId.slice(-6)}</td>
+                </tr>
+                <tr>
+                    <td class="bold">Kasiyer:</td>
+                    <td class="text-right">${cashierName}</td>
+                </tr>
+                <tr>
+                    <td class="bold">Ödeme:</td>
+                    <td class="text-right">${paymentMethod}</td>
+                </tr>
+            </table>
+            
+            <div class="divider"></div>
+            
+            <table class="items-table">
+                <thead>
+                    <tr>
+                        <th style="width: 50%;">Ürün Adı</th>
+                        <th style="width: 25%; text-align: center;">Miktar x Fiyat</th>
+                        <th style="width: 25%; text-align: right;">Tutar</th>
+                    </tr>
+                </thead>
+                <tbody>
+        `;
+        
+        items.forEach(item => {
+            const itemTotal = item.quantity * item.price;
+            html += `
+                <tr>
+                    <td style="font-weight: bold !important; font-size: 10px; word-break: break-all; color: #000000 !important;">
+                        ${item.name}
+                    </td>
+                    <td style="text-align: center; font-size: 9px; color: #000000 !important; font-weight: bold !important; vertical-align: middle;">${item.quantity}x${item.price.toFixed(2)}</td>
+                    <td style="text-align: right; font-weight: bold !important; font-size: 10px; color: #000000 !important; vertical-align: middle;">${itemTotal.toFixed(2)} ₺</td>
+                </tr>
+            `;
+        });
+        
+        html += `
+                </tbody>
+            </table>
+            
+            <div style="border-top: 2px dashed #000000; padding-top: 6px; margin-top: 8px;">
+                <div style="display: flex; justify-content: space-between; font-size: 10px; font-weight: bold !important; color: #000000 !important; margin-bottom: 2px;">
+                    <span>ARA TOPLAM</span>
+                    <span>${subtotal.toFixed(2)} ₺</span>
+                </div>
+                <div style="display: flex; justify-content: space-between; font-size: 10px; font-weight: bold !important; color: #000000 !important; margin-bottom: 4px;">
+                    <span>KDV TOPLAMI</span>
+                    <span>${kdvTotal.toFixed(2)} ₺</span>
+                </div>
+                <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: bold !important; border-top: 1px dashed #000000; padding-top: 6px; color: #000000 !important;">
+                    <span>GENEL TOPLAM</span>
+                    <span>${totalAmount.toFixed(2)} ₺</span>
+                </div>
+            </div>
+            
+            ${veresiyeInfoHtml}
+            
+            <div class="divider"></div>
+            
+            <div class="footer">
+                <div class="bold">TEŞEKKÜR EDERİZ</div>
+                <div style="margin-top: 2px; font-weight: bold !important;">Yine Bekleriz!</div>
+            </div>
+        </body>
+        </html>
+        `;
+        
+        // Write the HTML to a local file inside the workspace for immediate diagnostic analysis!
+        const fs = require('fs');
+        const path = require('path');
+        try {
+            fs.writeFileSync(path.join(__dirname, 'receipt_debug.html'), html, 'utf8');
+            console.log("Diagnostic receipt written successfully!");
+        } catch (e) {
+            console.error("Failed to write diagnostic receipt:", e);
+        }
+
+        utils.showToast("Yazdırılıyor...");
+        await ipcRenderer.invoke('print-label-sheet', { html, silent: true });
+    } catch (err) {
+        console.error("Thermal receipt print error:", err);
+        utils.showToast("Yazdırılırken bir hata oluştu.", "error");
+    }
+};
+
+// ---------------------------------------------------------
+// 5. INITIALIZATION
+// ---------------------------------------------------------
+
+async function init() {
+    try {
+        console.log("App starting...");
+        await reloadData();
+        
+        const settings = uiManager.loadSettingsUI();
+        currentKdvRate = settings.kdvRate;
+        updateSidebarUI(settings.businessName, settings.userName);
+
+        renderQuickButtons();
+        setupEventListeners();
+        window.initAutoBackup().catch(console.error);
+        
+        const updateClock = () => {
+            const t = document.getElementById('current-time');
+            if (t) t.textContent = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+        };
+        updateClock();
+        setInterval(updateClock, 1000);
+        
+        // Initial Theme
+        if (localStorage.getItem('theme') === 'light') document.body.classList.add('light-mode');
+        
+        // Apply Touch POS scale
+        const touchScale = localStorage.getItem('touchScale') || 'medium';
+        applyTouchScale(touchScale);
+
+        const quickImageSize = localStorage.getItem('quickItemImageSize') || '64';
+        applyQuickImageSize(quickImageSize);
+
+        // Check if query is mode=touch
+        const urlParams = new URLSearchParams(window.location.search);
+        const isTouchWindow = urlParams.get('mode') === 'touch';
+        
+        if (isTouchWindow) {
+            document.body.classList.add('touch-window-active');
+            const salesView = document.getElementById('sales-view');
+            if (salesView) {
+                salesView.classList.add('touch-pos-mode');
+                salesView.classList.remove('hide-quick-items'); // Dokunmatik ekranda hızlı satışı her zaman varsayılan olarak göster
+            }
+            
+            // Dokunmatik kasa penceresinde hızlı ürün aç/kapat butonunu kaldır
+            const toggleQuickBtn = document.getElementById('toggle-quick-items');
+            if (toggleQuickBtn) {
+                toggleQuickBtn.remove();
+            }
+            
+            // Show close button and bind its click handler
+            const closeBtn = document.getElementById('close-touch-window-btn');
+            if (closeBtn) {
+                closeBtn.style.display = 'flex';
+                closeBtn.onclick = () => window.close();
+            }
+            
+            // Hide the toggle mode button since we are already in touch window
+            const posToggle = document.getElementById('pos-mode-toggle');
+            if (posToggle) {
+                posToggle.style.display = 'none';
+            }
+            
+            // Force sales view to be active
+            showView('sales-view');
+            setupTouchPosFeatures();
+        }
+        
+        // Beklet/Bekleyenler butonları her modda çalışmalı
+        setupTouchSuspension();
+        updateSuspendedBadge();
+        
+        // Kasiyer yönetimini başlat
+        loadCashiers();
+        setupCashierManagement();
+        setupCashierSwitchModal();
+        setupPinChangeModal();
+        setupCustomerFeatures();
+        setupInvoiceFeatures();
+        
+        console.log("App ready.");
+    } catch (err) {
+        alert("Kritik hata: " + err.message);
+    }
+}
+
+async function reloadData() {
+    dbProducts = await invManager.loadAllProducts();
+    dbCustomers = await ipcRenderer.invoke('get-customers') || [];
+    dbInvoices = await ipcRenderer.invoke('get-invoices') || [];
+    dbSuppliers = await ipcRenderer.invoke('get-suppliers') || [];
+    
+    // Ayarları yeniden oku ve uygula (Tüm pencerelerde anlık güncellenmesi için)
+    const touchScale = localStorage.getItem('touchScale') || 'medium';
+    applyTouchScale(touchScale);
+    const quickImageSize = localStorage.getItem('quickItemImageSize') || '64';
+    applyQuickImageSize(quickImageSize);
+
+    try {
+        const storedGroups = localStorage.getItem('quickGroups');
+        if (storedGroups) {
+            quickGroups = JSON.parse(storedGroups);
+            if (!quickGroups || typeof quickGroups !== 'object' || Array.isArray(quickGroups)) {
+                quickGroups = { "Genel": [] };
+            }
+        } else {
+            let legacyItems = [];
+            try { legacyItems = JSON.parse(localStorage.getItem('quickItems')) || []; } catch(e) { legacyItems = []; }
+            if (legacyItems.length > 50) legacyItems = legacyItems.slice(0, 50);
+            quickGroups = { "Genel": legacyItems };
+            localStorage.setItem('quickGroups', JSON.stringify(quickGroups));
+        }
+    } catch(e) {
+        quickGroups = { "Genel": [] };
+    }
+    if (!quickGroups || typeof quickGroups !== 'object' || Array.isArray(quickGroups)) {
+        quickGroups = { "Genel": [] };
+    }
+    if (!quickGroups["Genel"]) quickGroups["Genel"] = [];
+
+    renderInventory();
+    renderQuickButtons();
+    if (document.getElementById('reports-view').classList.contains('active')) window.renderReports();
+    if (document.getElementById('customers-view').classList.contains('active')) window.renderCustomersList();
+    if (document.getElementById('invoices-view').classList.contains('active')) {
+        window.renderInvoicesList();
+        window.renderSuppliersList();
+    }
+    
+    const salesView = document.getElementById('sales-view');
+    if (salesView && salesView.classList.contains('touch-pos-mode')) {
+        setupTouchCategories();
+        renderQuickButtonsFiltered();
+    }
+    loadCashiers();
+}
+
+function setupEventListeners() {
+    // Infinite Scroll for Inventory List (Sentinel Observer)
+    const sentinel = document.getElementById('inventory-sentinel');
+    if (sentinel) {
+        const observer = new IntersectionObserver((entries) => {
+            if (entries[0].isIntersecting) {
+                const activeView = document.querySelector('.view-container.active');
+                if (activeView && activeView.id === 'inventory-view') {
+                    const filtered = invManager.filterProducts(currentFilters.query, currentFilters);
+                    const maxPage = Math.ceil(filtered.length / 50); // pageSize = 50
+                    if (inventoryPage < maxPage) {
+                        inventoryPage++;
+                        renderInventory(); // Yenilerini de dahil ederek tüm listeyi yeniden çiz
+                    }
+                }
+            }
+        }, { root: document.querySelector('#inventory-view .table-container'), threshold: 0.1 });
+        observer.observe(sentinel);
+    }
+
+    // Navigation
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+        btn.onclick = () => {
+            const targetId = btn.getAttribute('data-target');
+            if (showView(targetId) !== false) {
+                document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+            }
+        };
+    });
+
+    // Settings Sub-group Navigation (Big Menu Cards)
+    document.querySelectorAll('.settings-menu-card').forEach(card => {
+        card.onclick = () => {
+            const targetGroup = card.getAttribute('data-target');
+            if (!hasSettingsPermission(targetGroup)) {
+                utils.showToast("Bu bölüme erişim yetkiniz bulunmamaktadır.", "warning");
+                return;
+            }
+            showSettingsSubGroup(targetGroup);
+        };
+    });
+
+    // Settings General Header Back Button
+    const settingsBackBtn = document.getElementById('btn-settings-back');
+    if (settingsBackBtn) {
+        settingsBackBtn.onclick = () => {
+            showSettingsSubGroup(null);
+        };
+    }
+
+    // Auto-update event listeners (button clicks)
+    const btnCheckUpdates = document.getElementById('btn-check-updates');
+    if (btnCheckUpdates) {
+        btnCheckUpdates.onclick = () => {
+            btnCheckUpdates.disabled = true;
+            btnCheckUpdates.innerHTML = `<span class="material-symbols-rounded" style="font-size:16px; animation: spin 1s linear infinite;">sync</span> Denetleniyor...`;
+            ipcRenderer.send('check-for-updates');
+        };
+    }
+
+    const btnInstallUpdate = document.getElementById('btn-install-update');
+    if (btnInstallUpdate) {
+        btnInstallUpdate.onclick = () => {
+            ipcRenderer.send('install-update-now');
+        };
+    }
+
+    // Settings Group Local Back Buttons
+    document.querySelectorAll('.btn-settings-group-back').forEach(btn => {
+        btn.onclick = () => {
+            showSettingsSubGroup(null);
+        };
+    });
+
+    // Barcode Search
+    const barcodeInput = document.getElementById('barcode-input');
+    const clearBarcodeBtn = document.getElementById('clear-barcode-btn');
+    if (barcodeInput) {
+        barcodeInput.addEventListener('input', (e) => {
+            const val = e.target.value;
+            if (clearBarcodeBtn) clearBarcodeBtn.style.display = val ? 'block' : 'none';
+            handleLiveSearch(val);
+        });
+        barcodeInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                let val = barcodeInput.value.trim();
+                
+                // Klavye miktar çarpanı desteği (örn: 5* veya 5*869...)
+                if (val.includes('*')) {
+                    const parts = val.split('*');
+                    const qtyStr = parts[0].trim();
+                    const barcodeStr = parts.slice(1).join('*').trim();
+                    
+                    const parsedQty = parseFloat(qtyStr.replace(',', '.'));
+                    if (!isNaN(parsedQty) && parsedQty > 0) {
+                        touchQuantityMultiplier = parsedQty;
+                        updateBarcodeMultiplierUI();
+                        updateNumpadQtyButton();
+                    }
+                    
+                    if (barcodeStr) {
+                        handleBarcode(barcodeStr);
+                    } else {
+                        // Sadece çarpan girildi
+                        barcodeInput.value = '';
+                        if (clearBarcodeBtn) clearBarcodeBtn.style.display = 'none';
+                        return;
+                    }
+                } else if (val) {
+                    handleBarcode(val);
+                }
+                
+                barcodeInput.value = '';
+                if (clearBarcodeBtn) clearBarcodeBtn.style.display = 'none';
+            }
+        });
+    }
+    if (clearBarcodeBtn && barcodeInput) {
+        clearBarcodeBtn.onclick = () => {
+            barcodeInput.value = '';
+            clearBarcodeBtn.style.display = 'none';
+            handleLiveSearch('');
+            barcodeInput.focus();
+        };
+    }
+
+    // POS Satış İşlemi Helper Fonksiyonu
+    const triggerPOSSale = (amount, onConfirm, onCancel) => {
+        const modal = document.getElementById('pos-payment-modal');
+        const titleEl = document.getElementById('pos-modal-title');
+        const amountEl = document.getElementById('pos-modal-amount');
+        const statusEl = document.getElementById('pos-modal-status');
+        const actionsEl = document.getElementById('pos-modal-actions');
+        const cancelBtn = document.getElementById('pos-action-cancel');
+        const retryBtn = document.getElementById('pos-action-retry');
+        const approveBtn = document.getElementById('pos-action-approve');
+        const spinnerContainer = document.getElementById('pos-modal-icon-container');
+
+        if (!modal) {
+            onConfirm();
+            return;
+        }
+
+        amountEl.textContent = `${amount.toFixed(2)} ₺`;
+        titleEl.textContent = 'POS Cihazına Gönderiliyor';
+        statusEl.textContent = 'POS cihazı ile bağlantı kuruluyor. Lütfen bekleyin...';
+        actionsEl.style.display = 'none';
+        if (spinnerContainer) {
+            spinnerContainer.innerHTML = '<div class="pos-spinner" style="width: 60px; height: 60px; border: 4px solid rgba(16, 185, 129, 0.1); border-top: 4px solid var(--primary-color); border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto;"></div>';
+        }
+
+        modal.classList.add('active');
+
+        const connType = localStorage.getItem('posConnType') || 'simulator';
+        const host = localStorage.getItem('posIp') || '192.168.1.150';
+        const port = parseInt(localStorage.getItem('posPort')) || 4300;
+        const comPort = localStorage.getItem('posCom') || 'COM2';
+
+        let isCancelled = false;
+
+        const cleanup = () => {
+            modal.classList.remove('active');
+        };
+
+        cancelBtn.onclick = () => {
+            isCancelled = true;
+            cleanup();
+            onCancel();
+        };
+
+        approveBtn.onclick = () => {
+            cleanup();
+            onConfirm();
+        };
+
+        const runTransaction = async () => {
+            if (connType === 'simulator') {
+                try {
+                    // Adım 1: Bağlanılıyor (800ms)
+                    await new Promise((resolve, reject) => {
+                        setTimeout(() => {
+                            if (isCancelled) reject(new Error('cancelled'));
+                            else resolve();
+                        }, 800);
+                    });
+
+                    // Adım 2: Kart bekleniyor (1800ms)
+                    titleEl.textContent = 'Kart Bekleniyor';
+                    statusEl.textContent = 'Lütfen kartınızı POS cihazına yaklaştırın veya yerleştirin...';
+                    if (spinnerContainer) {
+                        spinnerContainer.innerHTML = '<span class="material-symbols-rounded" style="font-size: 56px; color: var(--accent-color); animation: pulseBorder 1s infinite alternate; display: inline-block;">contactless</span>';
+                    }
+
+                    await new Promise((resolve, reject) => {
+                        setTimeout(() => {
+                            if (isCancelled) reject(new Error('cancelled'));
+                            else resolve();
+                        }, 1800);
+                    });
+
+                    // Adım 3: Banka Onayı (800ms)
+                    titleEl.textContent = 'İşlem Onaylanıyor';
+                    statusEl.textContent = 'Banka ile iletişim kuruluyor, lütfen bekleyin...';
+                    if (spinnerContainer) {
+                        spinnerContainer.innerHTML = '<div class="pos-spinner" style="width: 60px; height: 60px; border: 4px solid rgba(16, 185, 129, 0.1); border-top: 4px solid var(--primary-color); border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto;"></div>';
+                    }
+
+                    await new Promise((resolve, reject) => {
+                        setTimeout(() => {
+                            if (isCancelled) reject(new Error('cancelled'));
+                            else resolve();
+                        }, 800);
+                    });
+
+                    // Adım 4: Başarılı
+                    titleEl.textContent = 'Ödeme Onaylandı';
+                    statusEl.textContent = 'İşlem başarıyla tamamlandı. Fiş yazdırılıyor...';
+                    if (spinnerContainer) {
+                        spinnerContainer.innerHTML = '<span class="material-symbols-rounded" style="font-size: 56px; color: var(--primary-color);">check_circle</span>';
+                    }
+
+                    await new Promise(resolve => setTimeout(resolve, 800));
+                    cleanup();
+                    onConfirm();
+
+                } catch (err) {
+                    if (err.message !== 'cancelled') {
+                        showErrorState('Simülasyon işlem hatası.');
+                    }
+                }
+            } else {
+                // Fiziki Cihaz Entegrasyonu
+                try {
+                    const result = await ipcRenderer.invoke('send-to-pos', { amount, config: { type: connType, host, port, comPort } });
+                    if (isCancelled) return;
+
+                    if (result.success) {
+                        titleEl.textContent = 'Ödeme Onaylandı';
+                        statusEl.textContent = 'İşlem başarıyla tamamlandı. Fiş yazdırılıyor...';
+                        if (spinnerContainer) {
+                            spinnerContainer.innerHTML = '<span class="material-symbols-rounded" style="font-size: 56px; color: var(--primary-color);">check_circle</span>';
+                        }
+                        await new Promise(resolve => setTimeout(resolve, 800));
+                        cleanup();
+                        onConfirm();
+                    } else {
+                        showErrorState(result.message);
+                    }
+                } catch (err) {
+                    if (!isCancelled) {
+                        showErrorState(err.message);
+                    }
+                }
+            }
+        };
+
+        const showErrorState = (msg) => {
+            titleEl.textContent = 'Ödeme Başarısız';
+            statusEl.textContent = `Hata: ${msg || 'POS cihazı ile bağlantı kurulamadı.'}`;
+            if (spinnerContainer) {
+                spinnerContainer.innerHTML = '<span class="material-symbols-rounded" style="font-size: 56px; color: var(--danger);">error</span>';
+            }
+            actionsEl.style.display = 'flex';
+        };
+
+        retryBtn.onclick = () => {
+            titleEl.textContent = 'POS Cihazına Gönderiliyor';
+            statusEl.textContent = 'POS cihazı ile bağlantı kuruluyor. Lütfen bekleyin...';
+            actionsEl.style.display = 'none';
+            if (spinnerContainer) {
+                spinnerContainer.innerHTML = '<div class="pos-spinner" style="width: 60px; height: 60px; border: 4px solid rgba(16, 185, 129, 0.1); border-top: 4px solid var(--primary-color); border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto;"></div>';
+            }
+            runTransaction();
+        };
+
+        runTransaction();
+    };
+
+    // Checkout
+    const finalizeBtn = document.getElementById('finalize-sale');
+    if (finalizeBtn) {
+        finalizeBtn.onclick = async () => {
+            const cart = cartManager.getCart();
+            const total = cartManager.calculateTotals(currentKdvRate).total;
+            if (cart.length === 0) { utils.showToast("Sepet boş!", "warning"); return; }
+            
+            // Get active payment method from DOM
+            let paymentMethod = 'Nakit';
+            let posAmount = 0;
+            let cashAmount = total;
+            
+            const btnPosActive = document.getElementById('btn-pos')?.classList.contains('active');
+            const btnMixedActive = document.getElementById('btn-mixed')?.classList.contains('active');
+            const btnVeresiyeActive = document.getElementById('btn-veresiye')?.classList.contains('active');
+            let customerId = '';
+            let customerName = '';
+            
+            if (btnPosActive) {
+                paymentMethod = 'POS';
+                posAmount = total;
+                cashAmount = 0;
+            } else if (btnMixedActive) {
+                const mixedCashInput = document.getElementById('mixed-cash-amount');
+                const mixedPosInput = document.getElementById('mixed-pos-amount');
+                cashAmount = parseFloat(mixedCashInput?.value) || 0;
+                posAmount = parseFloat(mixedPosInput?.value) || 0;
+                paymentMethod = `Nakit+POS (Nakit: ${cashAmount.toFixed(2)} ₺, POS: ${posAmount.toFixed(2)} ₺)`;
+            } else if (btnVeresiyeActive) {
+                customerId = document.getElementById('selected-customer-id')?.value;
+                if (!customerId) {
+                    utils.showToast("Lütfen bir veresiye müşteri seçin!", "warning");
+                    return;
+                }
+                const customer = dbCustomers.find(c => c.id === customerId);
+                if (!customer) {
+                    utils.showToast("Müşteri bulunamadı!", "error");
+                    return;
+                }
+                customerName = customer.name;
+                
+                // Limit check
+                if (customer.limit > 0 && (customer.balance || 0) + total > customer.limit) {
+                    utils.showToast(`Müşteri limiti yetersiz! Limit: ${customer.limit.toFixed(2)} ₺, Borç: ${(customer.balance || 0).toFixed(2)} ₺, Sepet: ${total.toFixed(2)} ₺`, "error");
+                    return;
+                }
+                
+                paymentMethod = `Veresiye (${customerName})`;
+                cashAmount = 0;
+                posAmount = 0;
+            }
+            
+            const finalPaymentMethod = paymentMethod + (isRefundMode ? " (İADE)" : "");
+            const cartCopy = JSON.parse(JSON.stringify(cart));
+            
+            const completeSale = async () => {
+                if (btnVeresiyeActive && customerId) {
+                    await ipcRenderer.invoke('add-customer-transaction', {
+                        customerId: customerId,
+                        type: 'borc',
+                        amount: total,
+                        description: `Satış Fişi #${Date.now().toString().slice(-6)}`
+                    });
+                }
+                const saleId = await actions.checkout(cart, total, finalPaymentMethod, activeCashierName);
+                if (saleId) {
+                    if (btnVeresiyeActive) {
+                        const clearCustBtn = document.getElementById('clear-selected-customer');
+                        if (clearCustBtn) clearCustBtn.click();
+                    }
+                    // Check if auto receipt printing is enabled
+                    const autoPrint = localStorage.getItem('autoPrint') === 'true' || localStorage.getItem('autoPrint') === null;
+                    console.log("Checkout complete. autoPrint =", autoPrint);
+                    if (autoPrint) {
+                        const saleObj = {
+                            id: saleId,
+                            timestamp: Date.now(),
+                            total_amount: total,
+                            items: cartCopy,
+                            paymentMethod: finalPaymentMethod,
+                            cashier: activeCashierName
+                        };
+                        window.printThermalReceipt(saleObj);
+                    }
+
+                    cartManager.clearCart(); renderCart();
+                    
+                    if (isRefundMode) {
+                        const refundBtn = document.getElementById('refund-mode-btn');
+                        if (refundBtn) refundBtn.click(); // Turn off refund mode
+                    }
+
+                    const cInput = document.getElementById('cash-received');
+                    const cDisplay = document.getElementById('change-amount');
+                    if (cInput) cInput.value = '';
+                    if (cDisplay) cDisplay.textContent = '0.00 ₺';
+                    if (btnCash) btnCash.click(); // Reset payment method to Cash
+                    await reloadData();
+                    utils.showToast(isRefundMode ? "İade işlemi tamamlandı." : "Satış tamamlandı.");
+                    restoreFocus();
+                }
+            };
+
+            if (posAmount > 0) {
+                triggerPOSSale(posAmount, completeSale, () => {
+                    utils.showToast("POS işlemi kullanıcı tarafından iptal edildi.", "warning");
+                });
+            } else {
+                await completeSale();
+            }
+        };
+    }
+
+    // Inventory Filters
+    const invSearch = document.getElementById('inventory-search');
+    if (invSearch) {
+        invSearch.addEventListener('input', utils.debounce((e) => {
+            currentFilters.query = e.target.value;
+            inventoryPage = 1; renderInventory();
+        }, 300));
+    }
+
+    const clearInvSearch = document.getElementById('clear-inventory-search');
+    if (clearInvSearch) {
+        clearInvSearch.onclick = () => {
+            if (invSearch) {
+                invSearch.value = '';
+                currentFilters.query = '';
+                inventoryPage = 1;
+                renderInventory();
+            }
+        };
+    }
+
+    // --- GELİŞMİŞ ENVANTER FİLTRELERİ & SIRALAMA DİNLEYİCİLERİ ---
+    const filterStockStatus = document.getElementById('filter-stock-status');
+    if (filterStockStatus) {
+        filterStockStatus.onchange = (e) => {
+            currentFilters.stockStatus = e.target.value;
+            inventoryPage = 1;
+            renderInventory();
+        };
+    }
+
+    const filterDateRange = document.getElementById('filter-date-range');
+    if (filterDateRange) {
+        filterDateRange.onchange = (e) => {
+            currentFilters.dateRange = e.target.value;
+            inventoryPage = 1;
+            renderInventory();
+        };
+    }
+
+    const filterCategory = document.getElementById('filter-category');
+    if (filterCategory) {
+        filterCategory.onchange = (e) => {
+            currentFilters.category = e.target.value;
+            inventoryPage = 1;
+            renderInventory();
+        };
+    }
+
+    const applyPriceFilterBtn = document.getElementById('apply-price-filter-btn');
+    if (applyPriceFilterBtn) {
+        applyPriceFilterBtn.onclick = () => {
+            const minInput = document.getElementById('filter-min-price');
+            const maxInput = document.getElementById('filter-max-price');
+            currentFilters.minPrice = minInput ? minInput.value.trim() : '';
+            currentFilters.maxPrice = maxInput ? maxInput.value.trim() : '';
+            inventoryPage = 1;
+            renderInventory();
+        };
+    }
+
+    const filterSortBy = document.getElementById('filter-sort-by');
+    if (filterSortBy) {
+        filterSortBy.onchange = (e) => {
+            const parts = e.target.value.split('-');
+            currentFilters.sortCol = parts[0];
+            currentFilters.sortDir = parts[1] || 'asc';
+            inventoryPage = 1;
+            renderInventory();
+        };
+    }
+
+    const resetFiltersBtn = document.getElementById('reset-filters-btn');
+    if (resetFiltersBtn) {
+        resetFiltersBtn.onclick = () => {
+            const invSearchInput = document.getElementById('inventory-search');
+            if (invSearchInput) invSearchInput.value = '';
+            
+            if (filterStockStatus) filterStockStatus.value = 'all';
+            if (filterDateRange) filterDateRange.value = 'all';
+            if (filterCategory) filterCategory.value = 'all';
+            
+            const minInput = document.getElementById('filter-min-price');
+            const maxInput = document.getElementById('filter-max-price');
+            if (minInput) minInput.value = '';
+            if (maxInput) maxInput.value = '';
+            
+            if (filterSortBy) filterSortBy.value = 'createdAt-desc';
+
+            currentFilters = { 
+                query: '', 
+                stockStatus: 'all', 
+                category: 'all',
+                dateRange: 'all', 
+                sortCol: 'createdAt', 
+                sortDir: 'desc', 
+                minPrice: '', 
+                maxPrice: '' 
+            };
+            
+            inventoryPage = 1;
+            renderInventory();
+        };
+    }
+
+    // Tablo başlıklarına tıklayarak sıralama
+    document.querySelectorAll('.product-table th.sortable').forEach(th => {
+        th.onclick = () => {
+            const col = th.getAttribute('data-sort');
+            const dir = (currentFilters.sortCol === col && currentFilters.sortDir === 'asc') ? 'desc' : 'asc';
+            
+            currentFilters.sortCol = col;
+            currentFilters.sortDir = dir;
+            
+            // Sıralama dropdown'ını senkronize et
+            if (filterSortBy) {
+                const combinedValue = `${col}-${dir}`;
+                const optionExists = Array.from(filterSortBy.options).some(opt => opt.value === combinedValue);
+                if (optionExists) {
+                    filterSortBy.value = combinedValue;
+                }
+            }
+            
+            inventoryPage = 1;
+            renderInventory();
+        };
+    });
+
+    // Excel Export (Important!)
+    const exportBtn = document.getElementById('export-inventory-btn');
+    if (exportBtn) {
+        exportBtn.onclick = async () => {
+            try {
+                const filtered = invManager.filterProducts(currentFilters.query, currentFilters);
+                await actions.exportToExcel(filtered);
+            } catch(e) {
+                utils.showToast("Excel dışa aktarma başarısız: " + e.message, "error");
+            }
+        };
+    }
+
+    const importBtn = document.getElementById('import-excel-btn');
+    if (importBtn) {
+        importBtn.onclick = async () => {
+            if (await actions.importExcel()) await reloadData();
+        };
+    }
+
+    const clearCartBtn = document.getElementById('clear-cart');
+    if (clearCartBtn) {
+        clearCartBtn.onclick = () => {
+            cartManager.clearCart(); 
+            renderCart();
+            if (cashInput) cashInput.value = '';
+            if (changeDisplay) changeDisplay.textContent = '0.00 ₺';
+            if (btnCash) btnCash.click(); // Reset payment method to Cash
+            utils.showToast("Sepet temizlendi.");
+        };
+    }
+
+    // --- PARA ÜSTÜ HESAPLAYICI ---
+    const cashInput = document.getElementById('cash-received');
+    const changeDisplay = document.getElementById('change-amount');
+    
+    const updateChange = () => {
+        const total = cartManager.calculateTotals(currentKdvRate).total;
+        const received = parseFloat(cashInput.value) || 0;
+        const change = received - total;
+        if (changeDisplay) {
+            changeDisplay.textContent = change > 0 ? `${change.toFixed(2)} ₺` : '0.00 ₺';
+            changeDisplay.style.color = change >= 0 ? '#f59e0b' : '#ef4444';
+        }
+    };
+
+    if (cashInput) {
+        cashInput.addEventListener('input', updateChange);
+    }
+
+    const clearCashBtn = document.getElementById('clear-cash-btn');
+    if (clearCashBtn) {
+        clearCashBtn.onclick = () => {
+            if (cashInput) cashInput.value = '';
+            updateChange();
+        };
+    }
+
+    document.querySelectorAll('.q-cash-btn').forEach(btn => {
+        btn.onclick = () => {
+            const amount = parseFloat(btn.getAttribute('data-amount'));
+            if (cashInput) {
+                const current = parseFloat(cashInput.value) || 0;
+                cashInput.value = (current + amount).toFixed(0);
+                updateChange();
+            }
+        };
+    });
+
+    // Ödeme Yöntemi Değişimi
+    const btnCash = document.getElementById('btn-cash');
+    const btnPos = document.getElementById('btn-pos');
+    const btnMixed = document.getElementById('btn-mixed');
+    const btnVeresiye = document.getElementById('btn-veresiye');
+    const changeCalc = document.getElementById('change-calculator');
+    const mixedCalc = document.getElementById('mixed-payment-calculator');
+    const veresiyeSelector = document.getElementById('veresiye-customer-selector');
+    
+    const setPaymentMethodActive = (activeBtn) => {
+        const buttons = [btnCash, btnPos, btnMixed, btnVeresiye];
+        buttons.forEach(btn => {
+            if (!btn) return;
+            if (btn === activeBtn) {
+                btn.classList.add('active');
+                btn.style.border = '2px solid var(--primary-color)';
+                btn.style.background = 'rgba(16, 185, 129, 0.1)';
+                btn.style.color = 'var(--primary-color)';
+            } else {
+                btn.classList.remove('active');
+                btn.style.border = '2px solid transparent';
+                btn.style.background = 'var(--bg-color)';
+                btn.style.color = 'var(--text-muted)';
+            }
+        });
+    };
+
+    if (btnCash) {
+        btnCash.onclick = () => {
+            setPaymentMethodActive(btnCash);
+            if (changeCalc) changeCalc.style.display = 'block';
+            if (mixedCalc) mixedCalc.style.display = 'none';
+            if (veresiyeSelector) veresiyeSelector.style.display = 'none';
+            restoreFocus();
+        };
+    }
+
+    if (btnPos) {
+        btnPos.onclick = () => {
+            setPaymentMethodActive(btnPos);
+            if (changeCalc) changeCalc.style.display = 'none';
+            if (mixedCalc) mixedCalc.style.display = 'none';
+            if (veresiyeSelector) veresiyeSelector.style.display = 'none';
+            restoreFocus();
+        };
+    }
+
+    if (btnMixed) {
+        btnMixed.onclick = () => {
+            setPaymentMethodActive(btnMixed);
+            if (changeCalc) changeCalc.style.display = 'none';
+            if (mixedCalc) mixedCalc.style.display = 'block';
+            if (veresiyeSelector) veresiyeSelector.style.display = 'none';
+            
+            // Set mixed payment default values
+            const total = cartManager.calculateTotals(currentKdvRate).total;
+            const cashInput = document.getElementById('mixed-cash-amount');
+            const posInput = document.getElementById('mixed-pos-amount');
+            if (cashInput && posInput) {
+                cashInput.value = total.toFixed(2);
+                posInput.value = '0.00';
+            }
+            restoreFocus();
+        };
+    }
+
+    if (btnVeresiye) {
+        btnVeresiye.onclick = () => {
+            setPaymentMethodActive(btnVeresiye);
+            if (changeCalc) changeCalc.style.display = 'none';
+            if (mixedCalc) mixedCalc.style.display = 'none';
+            if (veresiyeSelector) veresiyeSelector.style.display = 'block';
+            
+            const vSearch = document.getElementById('veresiye-customer-search');
+            if (vSearch) {
+                vSearch.value = '';
+                vSearch.focus();
+            }
+        };
+    }
+
+    // Nakit+POS Bölüşüm Değer Eşitlemesi
+    const mixedCashInput = document.getElementById('mixed-cash-amount');
+    const mixedPosInput = document.getElementById('mixed-pos-amount');
+    if (mixedCashInput && mixedPosInput) {
+        mixedCashInput.addEventListener('input', () => {
+            const total = cartManager.calculateTotals(currentKdvRate).total;
+            let cashVal = parseFloat(mixedCashInput.value) || 0;
+            if (cashVal > total) {
+                cashVal = total;
+                mixedCashInput.value = total.toFixed(2);
+            }
+            const posVal = total - cashVal;
+            mixedPosInput.value = posVal.toFixed(2);
+        });
+
+        mixedPosInput.addEventListener('input', () => {
+            const total = cartManager.calculateTotals(currentKdvRate).total;
+            let posVal = parseFloat(mixedPosInput.value) || 0;
+            if (posVal > total) {
+                posVal = total;
+                mixedPosInput.value = total.toFixed(2);
+            }
+            const cashVal = total - posVal;
+            mixedCashInput.value = cashVal.toFixed(2);
+        });
+    }
+
+    // POS Bağlantısını Test Et
+    const testPosConnBtn = document.getElementById('test-pos-conn-btn');
+    if (testPosConnBtn) {
+        testPosConnBtn.onclick = async () => {
+            const type = document.getElementById('settings-pos-conn-type').value;
+            const host = document.getElementById('settings-pos-ip').value;
+            const port = parseInt(document.getElementById('settings-pos-port').value) || 4300;
+            const comPort = document.getElementById('settings-pos-com').value;
+
+            const statusEl = document.getElementById('pos-connection-status');
+            if (statusEl) {
+                statusEl.textContent = 'Bağlantı test ediliyor...';
+                statusEl.style.color = 'var(--text-muted)';
+            }
+
+            try {
+                const result = await ipcRenderer.invoke('test-pos-connection', { type, host, port, comPort });
+                if (statusEl) {
+                    statusEl.textContent = result.message;
+                    statusEl.style.color = result.success ? 'var(--primary-color)' : 'var(--danger)';
+                }
+            } catch (err) {
+                if (statusEl) {
+                    statusEl.textContent = 'Hata: ' + err.message;
+                    statusEl.style.color = 'var(--danger)';
+                }
+            }
+        };
+    }
+
+    // Modal Generic
+    document.querySelectorAll('.close-modal').forEach(b => b.onclick = () => {
+        b.closest('.modal').classList.remove('active');
+        restoreFocus();
+    });
+    
+    // --- YARDIMCI: DOM'dan Hızlı Ürün Bilgilerini Topla ---
+    function getQuickItemsFromDOM(onlyWithBarcode = false) {
+        const items = [];
+        const rows = document.querySelectorAll('.quick-item-setting-row');
+        rows.forEach(row => {
+            const barcode = row.querySelector('.q-setting-barcode')?.value.trim() || '';
+            const icon = row.querySelector('.q-setting-icon')?.value || 'inventory_2';
+            const image = row.querySelector('.q-setting-image')?.value || '';
+            
+            const product = dbProducts.find(p => p.barcode === barcode);
+            const name = product ? product.name : (row.querySelector('.q-setting-name-display')?.textContent || 'Boş Slot');
+            
+            if (!onlyWithBarcode || barcode) {
+                items.push({ name, barcode, icon, image });
+            }
+        });
+        return items;
+    }
+    
+    // --- AYARLARI KAYDET ---
+    const selectBackupPathBtn = document.getElementById('btn-select-backup-path');
+    if (selectBackupPathBtn) {
+        selectBackupPathBtn.onclick = async () => {
+            const folder = await ipcRenderer.invoke('select-folder-dialog');
+            if (folder) {
+                document.getElementById('settings-backup-path').value = folder;
+            }
+        };
+    }
+
+    const saveSettingsBtns = document.querySelectorAll('.save-settings-btn-shared');
+    saveSettingsBtns.forEach(btn => {
+        btn.onclick = () => {
+            const bn = document.getElementById('settings-business-name').value;
+            const ba = document.getElementById('settings-business-address').value;
+            const un = document.getElementById('settings-user-name').value;
+            const kr = document.getElementById('settings-kdv-rate').value;
+            const ap = document.getElementById('settings-auto-print') ? document.getElementById('settings-auto-print').checked : true;
+            const bi = document.getElementById('settings-backup-interval') ? document.getElementById('settings-backup-interval').value : '24';
+            const bp = document.getElementById('settings-backup-path') ? document.getElementById('settings-backup-path').value : '';
+            const scalePrefix = document.getElementById('settings-scale-prefix') ? document.getElementById('settings-scale-prefix').value : '27';
+            const ts = document.getElementById('settings-touch-scale') ? document.getElementById('settings-touch-scale').value : 'medium';
+            const qis = document.getElementById('settings-quick-image-size') ? document.getElementById('settings-quick-image-size').value : '64';
+ 
+            // POS Ayarlarını Oku
+            const posConnType = document.getElementById('settings-pos-conn-type') ? document.getElementById('settings-pos-conn-type').value : 'simulator';
+            const posIp = document.getElementById('settings-pos-ip') ? document.getElementById('settings-pos-ip').value : '192.168.1.150';
+            const posPort = document.getElementById('settings-pos-port') ? document.getElementById('settings-pos-port').value : '4300';
+            const posCom = document.getElementById('settings-pos-com') ? document.getElementById('settings-pos-com').value : 'COM2';
+ 
+            // Tüm terazi satırlarını oku ve topla
+            const scales = [];
+            const scaleRows = document.querySelectorAll('.scale-setting-row');
+            scaleRows.forEach(row => {
+                const name = row.querySelector('.scale-name')?.value || '';
+                const type = row.querySelector('.scale-conn-type')?.value || 'ip';
+                const ip = row.querySelector('.scale-ip')?.value || '';
+                const port = row.querySelector('.scale-port')?.value || '';
+                const com = row.querySelector('.scale-com')?.value || '';
+                
+                scales.push({ name, type, ip, port, com });
+            });
+ 
+            localStorage.setItem('businessName', bn);
+            localStorage.setItem('businessAddress', ba);
+            localStorage.setItem('userName', un);
+            localStorage.setItem('kdvRate', kr);
+            localStorage.setItem('autoPrint', ap ? 'true' : 'false');
+            localStorage.setItem('backupInterval', bi);
+            localStorage.setItem('backupPath', bp);
+            localStorage.setItem('touchScale', ts);
+            localStorage.setItem('quickItemImageSize', qis);
+            localStorage.setItem('scalePrefix', scalePrefix);
+            localStorage.setItem('scales', JSON.stringify(scales));
+            
+            // POS Ayarlarını Kaydet
+            localStorage.setItem('posConnType', posConnType);
+            localStorage.setItem('posIp', posIp);
+            localStorage.setItem('posPort', posPort);
+            localStorage.setItem('posCom', posCom);
+            
+            applyTouchScale(ts);
+            applyQuickImageSize(qis);
+            
+            // DOM sırasına göre hızlı ürünleri oku ve kaydet
+            const activeGroupItems = getQuickItemsFromDOM(false);
+            quickGroups[activeSettingsGroup] = activeGroupItems;
+            localStorage.setItem('quickGroups', JSON.stringify(quickGroups));
+            // Legacy/backward compatibility
+            localStorage.setItem('quickItems', JSON.stringify(quickGroups["Genel"] || []));
+            
+            currentKdvRate = parseInt(kr);
+            updateSidebarUI(bn, un);
+            renderCart(); // Refresh cart UI with new KDV label
+            renderQuickButtons(); // Refresh quick buttons grid
+            
+            // Yeni yedekleme sıklığı ayarlarına göre otomatik yedeklemeyi yeniden başlat
+            window.initAutoBackup().catch(console.error);
+            
+            const salesView = document.getElementById('sales-view');
+            if (salesView && salesView.classList.contains('touch-pos-mode')) {
+                setupTouchCategories();
+                renderQuickButtonsFiltered();
+            }
+            
+            utils.showToast("Ayarlar başarıyla kaydedildi.");
+            window.loadSettingsBackupsUI().catch(console.error);
+            
+            // Diğer pencerelere ayarların değiştiğini duyur
+            ipcRenderer.send('settings-updated');
+        };
+    });
+
+    // --- HIZLI ÜRÜN TOPLU SİLME TETİKLEYİCİSİ ---
+    const deleteSelectedQuickItemsBtn = document.getElementById('delete-selected-quick-items-btn');
+    if (deleteSelectedQuickItemsBtn) {
+        deleteSelectedQuickItemsBtn.onclick = () => {
+            const checkedBoxes = document.querySelectorAll('.quick-item-checkbox:checked');
+            if (checkedBoxes.length === 0) return;
+            
+            const indicesToDelete = Array.from(checkedBoxes).map(cb => parseInt(cb.getAttribute('data-index'), 10));
+            
+            // DOM sırasındaki güncel listeyi baz al (drag-drop sonrası doğru silmesi için)
+            const currentList = getQuickItemsFromDOM(false);
+            
+            indicesToDelete.forEach(idx => {
+                if (currentList[idx]) {
+                    currentList[idx] = { barcode: '', name: '', image: '', icon: 'inventory_2' };
+                }
+            });
+            
+            quickGroups[activeSettingsGroup] = currentList.filter(item => item && item.barcode);
+            
+            const limit = activeSettingsGroup === "Genel" ? 50 : 32;
+            uiManager.renderQuickItemsSettings(quickGroups[activeSettingsGroup], dbProducts, limit);
+            renderQuickButtons();
+            
+            const selectAllCb = document.getElementById('select-all-quick-items');
+            if (selectAllCb) selectAllCb.checked = false;
+            deleteSelectedQuickItemsBtn.style.display = 'none';
+            
+            utils.showToast("Seçilen hızlı ürünler silindi.", "success");
+        };
+    }
+
+    // --- HIZLI ÜRÜN GRUP DEĞİŞTİRME VE YÖNETİMİ ---
+    const settingsGroupSelect = document.getElementById('settings-quick-group-select');
+    if (settingsGroupSelect) {
+        settingsGroupSelect.onchange = (e) => {
+            // Önce mevcut aktif grubun değişikliklerini topla
+            const activeGroupItems = getQuickItemsFromDOM(false);
+            quickGroups[activeSettingsGroup] = activeGroupItems;
+            
+            // Grubu değiştir
+            activeSettingsGroup = e.target.value;
+            
+            // Başlığı güncelle
+            const titleEl = document.getElementById('quick-settings-title-text');
+            if (titleEl) {
+                titleEl.textContent = `Hızlı Ürün Ayarları (${activeSettingsGroup} Grubu - ${activeSettingsGroup === "Genel" ? 50 : 32} Ürün)`;
+            }
+            
+            // Yeni grubu listele
+            const limit = activeSettingsGroup === "Genel" ? 50 : 32;
+            uiManager.renderQuickItemsSettings(quickGroups[activeSettingsGroup] || [], dbProducts, limit);
+            
+            const selectAllCb = document.getElementById('select-all-quick-items');
+            if (selectAllCb) selectAllCb.checked = false;
+            if (deleteSelectedQuickItemsBtn) deleteSelectedQuickItemsBtn.style.display = 'none';
+        };
+    }
+
+    const addQuickGroupBtn = document.getElementById('add-quick-group-btn');
+    if (addQuickGroupBtn) {
+        addQuickGroupBtn.onclick = () => {
+            const groupModal = document.getElementById('group-modal');
+            const groupInput = document.getElementById('new-group-name-input');
+            const groupSave = document.getElementById('group-modal-save');
+            const groupCancel = document.getElementById('group-modal-cancel');
+            
+            if (!groupModal || !groupInput || !groupSave || !groupCancel) return;
+            
+            groupInput.value = '';
+            groupModal.classList.add('active');
+            groupInput.focus();
+            
+            groupCancel.onclick = () => {
+                groupModal.classList.remove('active');
+                restoreFocus();
+            };
+            
+            groupSave.onclick = () => {
+                const groupName = groupInput.value.trim();
+                if (!groupName) {
+                    utils.showToast("Grup adı boş olamaz.", "warning");
+                    return;
+                }
+                
+                if (quickGroups[groupName]) {
+                    utils.showToast("Bu isimde bir grup zaten mevcut.", "warning");
+                    return;
+                }
+                
+                // Mevcut aktif grubun değişikliklerini kaybolmasın diye topla
+                const activeGroupItems = getQuickItemsFromDOM(false);
+                quickGroups[activeSettingsGroup] = activeGroupItems;
+                
+                // Yeni boş grubu oluştur
+                quickGroups[groupName] = [];
+                localStorage.setItem('quickGroups', JSON.stringify(quickGroups));
+                
+                activeSettingsGroup = groupName;
+                populateSettingsGroupSelect();
+                
+                const titleEl = document.getElementById('quick-settings-title-text');
+                if (titleEl) {
+                    titleEl.textContent = `Hızlı Ürün Ayarları (${activeSettingsGroup} Grubu - 32 Ürün)`;
+                }
+                
+                uiManager.renderQuickItemsSettings([], dbProducts, 32);
+                
+                const selectAllCb = document.getElementById('select-all-quick-items');
+                if (selectAllCb) selectAllCb.checked = false;
+                if (deleteSelectedQuickItemsBtn) deleteSelectedQuickItemsBtn.style.display = 'none';
+                
+                groupModal.classList.remove('active');
+                utils.showToast(`"${groupName}" grubu eklendi.`, "success");
+            };
+            
+            // Support enter key in input
+            groupInput.onkeypress = (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    groupSave.click();
+                }
+            };
+        };
+    }
+
+    const deleteQuickGroupBtn = document.getElementById('delete-quick-group-btn');
+    if (deleteQuickGroupBtn) {
+        deleteQuickGroupBtn.onclick = () => {
+            if (activeSettingsGroup === "Genel") {
+                utils.showToast("Varsayılan 'Genel' grubu silinemez.", "warning");
+                return;
+            }
+            
+            if (confirm(`"${activeSettingsGroup}" grubunu silmek istediğinize emin misiniz?`)) {
+                delete quickGroups[activeSettingsGroup];
+                localStorage.setItem('quickGroups', JSON.stringify(quickGroups));
+                
+                activeSettingsGroup = "Genel";
+                populateSettingsGroupSelect();
+                
+                const titleEl = document.getElementById('quick-settings-title-text');
+                if (titleEl) {
+                    titleEl.textContent = `Hızlı Ürün Ayarları (${activeSettingsGroup} Grubu - 50 Ürün)`;
+                }
+                
+                uiManager.renderQuickItemsSettings(quickGroups["Genel"] || [], dbProducts, 50);
+                
+                const selectAllCb = document.getElementById('select-all-quick-items');
+                if (selectAllCb) selectAllCb.checked = false;
+                if (deleteSelectedQuickItemsBtn) deleteSelectedQuickItemsBtn.style.display = 'none';
+                
+                utils.showToast("Grup silindi.", "success");
+            }
+        };
+    }
+
+    // Fiş yazdırma ayarını anında kaydet
+    const autoPrintEl = document.getElementById('settings-auto-print');
+    if (autoPrintEl) {
+        autoPrintEl.onchange = (e) => {
+            const val = e.target.checked;
+            localStorage.setItem('autoPrint', val ? 'true' : 'false');
+            utils.showToast(val ? "Otomatik fiş yazdırma AKTİF" : "Otomatik fiş yazdırma DEVRE DIŞI", val ? "success" : "info");
+        };
+    }
+
+    // --- YENİ TERAZİ EKLE PANALİ TETİKLEYİCİSİ ---
+    const addNewScaleBtn = document.getElementById('add-new-scale-btn');
+    const newScaleForm = document.getElementById('new-scale-form');
+    if (addNewScaleBtn && newScaleForm) {
+        addNewScaleBtn.onclick = () => {
+            newScaleForm.style.display = 'block';
+            document.getElementById('new-scale-name').value = '';
+            document.getElementById('new-scale-ip').value = '';
+            document.getElementById('new-scale-port').value = '9100';
+            document.getElementById('new-scale-com').value = '';
+            const statusEl = document.getElementById('new-scale-status');
+            if (statusEl) {
+                statusEl.textContent = "Bağlantı testi bekleniyor.";
+                statusEl.style.color = "var(--text-muted)";
+            }
+        };
+    }
+
+    // İptal Butonu
+    const cancelNewScaleBtn = document.getElementById('cancel-new-scale-btn');
+    if (cancelNewScaleBtn && newScaleForm) {
+        cancelNewScaleBtn.onclick = () => {
+            newScaleForm.style.display = 'none';
+        };
+    }
+
+    // Test Et ve Ekle Butonu
+    const saveNewScaleBtn = document.getElementById('save-new-scale-btn');
+    if (saveNewScaleBtn && newScaleForm) {
+        saveNewScaleBtn.onclick = async () => {
+            const name = document.getElementById('new-scale-name').value.trim();
+            const type = document.getElementById('new-scale-conn-type').value;
+            const ip = document.getElementById('new-scale-ip').value.trim();
+            const port = parseInt(document.getElementById('new-scale-port').value.trim() || '9100', 10);
+            const com = document.getElementById('new-scale-com').value.trim();
+
+            const statusEl = document.getElementById('new-scale-status');
+
+            if (!name) {
+                utils.showToast("Lütfen reyon/terazi adı girin.", "warning");
+                return;
+            }
+            if (type === 'ip' && (!ip || !port)) {
+                utils.showToast("Lütfen IP adresi ve Port girin.", "warning");
+                return;
+            }
+            if (type === 'serial' && !com) {
+                utils.showToast("Lütfen COM portu adını girin.", "warning");
+                return;
+            }
+
+            if (statusEl) {
+                statusEl.textContent = "Test ediliyor...";
+                statusEl.style.color = "var(--text-muted)";
+            }
+
+            try {
+                const res = await ipcRenderer.invoke('test-scale-connection', {
+                    type,
+                    host: ip,
+                    port,
+                    comPort: com
+                });
+
+                if (statusEl) {
+                    statusEl.textContent = res.message;
+                    statusEl.style.color = res.success ? "var(--primary-color)" : "var(--danger)";
+                }
+
+                if (res.success) {
+                    // Test başarılı, listeye ekle
+                    let scales = [];
+                    try {
+                        scales = JSON.parse(localStorage.getItem('scales')) || [];
+                    } catch(e) {
+                        scales = [];
+                    }
+
+                    // Aynı isim veya bağlantı detaylarına sahip cihaz var mı kontrol et
+                    const isDuplicate = scales.some(s => s.name === name || (type === 'ip' && s.ip === ip && s.port === port) || (type === 'serial' && s.com === com));
+                    if (isDuplicate) {
+                        utils.showToast("Bu terazi bilgileri veya adı zaten listede mevcut.", "warning");
+                        return;
+                    }
+
+                    scales.push({ name, type, ip, port, com });
+                    localStorage.setItem('scales', JSON.stringify(scales));
+                    
+                    // Listeyi yeniden çiz
+                    uiManager.renderScalesList(scales);
+                    
+                    // Formu kapat ve temizle
+                    newScaleForm.style.display = 'none';
+                    utils.showToast(`${name} başarıyla test edildi ve listeye eklendi.`, "success");
+                } else {
+                    utils.showToast("Bağlantı testi başarısız oldu. Terazi eklenmedi.", "error");
+                }
+            } catch (err) {
+                if (statusEl) {
+                    statusEl.textContent = "Test hatası: " + err.message;
+                    statusEl.style.color = "var(--danger)";
+                }
+                utils.showToast("Test sırasında hata oluştu: " + err.message, "error");
+            }
+        };
+    }
+
+    // --- TERAZİ SATIRLARINDAKİ SİL / TEST ET OLAYLARI ---
+    const scalesListContainer = document.getElementById('scales-list-container');
+    if (scalesListContainer) {
+        scalesListContainer.onclick = async (e) => {
+            // Silme İşlemi
+            const deleteBtn = e.target.closest('.delete-single-scale-btn');
+            if (deleteBtn) {
+                const row = deleteBtn.closest('.scale-setting-row');
+                if (row) {
+                    const idx = parseInt(row.getAttribute('data-index'), 10);
+                    let scales = [];
+                    try {
+                        scales = JSON.parse(localStorage.getItem('scales')) || [];
+                    } catch(e) {
+                        scales = [];
+                    }
+                    
+                    if (idx >= 0 && idx < scales.length) {
+                        const removed = scales.splice(idx, 1);
+                        localStorage.setItem('scales', JSON.stringify(scales));
+                        uiManager.renderScalesList(scales);
+                        utils.showToast(`${removed[0].name} listeden silindi.`, "info");
+                    }
+                }
+                return;
+            }
+
+            // Test Etme İşlemi
+            const testBtn = e.target.closest('.test-single-scale-btn');
+            if (testBtn) {
+                const row = testBtn.closest('.scale-setting-row');
+                if (!row) return;
+
+                const idx = parseInt(row.getAttribute('data-index'), 10);
+                let scales = [];
+                try {
+                    scales = JSON.parse(localStorage.getItem('scales')) || [];
+                } catch(e) {
+                    scales = [];
+                }
+
+                const scale = scales[idx];
+                if (!scale) return;
+
+                const statusEl = row.querySelector('.scale-status-text');
+                if (statusEl) {
+                    statusEl.textContent = "Durum: Test ediliyor...";
+                    statusEl.style.color = "var(--text-muted)";
+                }
+
+                try {
+                    const res = await ipcRenderer.invoke('test-scale-connection', {
+                        type: scale.type,
+                        host: scale.ip,
+                        port: parseInt(scale.port, 10),
+                        comPort: scale.com
+                    });
+
+                    if (statusEl) {
+                        statusEl.textContent = `Durum: ${res.message}`;
+                        statusEl.style.color = res.success ? "var(--primary-color)" : "var(--danger)";
+                    }
+                    utils.showToast(`${scale.name}: ${res.message}`, res.success ? "success" : "error");
+                } catch (err) {
+                    if (statusEl) {
+                        statusEl.textContent = `Durum: Test hatası (${err.message})`;
+                        statusEl.style.color = "var(--danger)";
+                    }
+                    utils.showToast(`${scale.name} testi başarısız: ${err.message}`, "error");
+                }
+            }
+        };
+    }
+
+    // --- SATIŞ RAPORLARI DİNLEYİCİLERİ ---
+    const reportPeriodFilter = document.getElementById('report-period-filter');
+    if (reportPeriodFilter) {
+        reportPeriodFilter.onchange = () => {
+            window.renderReports();
+        };
+    }
+    
+    const reportCashierFilter = document.getElementById('report-cashier-filter');
+    if (reportCashierFilter) {
+        reportCashierFilter.onchange = () => {
+            window.renderReports();
+        };
+    }
+
+    const reportPaymentFilter = document.getElementById('report-payment-filter');
+    if (reportPaymentFilter) {
+        reportPaymentFilter.onchange = () => {
+            window.renderReports();
+        };
+    }
+
+    const exportReportsBtn = document.getElementById('export-reports-btn');
+    if (exportReportsBtn) {
+        exportReportsBtn.onclick = async () => {
+            try {
+                const sales = await ipcRenderer.invoke('get-sales') || [];
+                const filterVal = document.getElementById('report-period-filter')?.value || '7days';
+                const cashierFilterVal = document.getElementById('report-cashier-filter')?.value || 'all';
+                const paymentFilterVal = document.getElementById('report-payment-filter')?.value || 'all';
+                
+                const now = new Date();
+                let startDate = new Date();
+                if (filterVal === 'today') {
+                    startDate.setHours(0, 0, 0, 0);
+                } else if (filterVal === 'yesterday') {
+                    startDate.setDate(startDate.getDate() - 1);
+                    startDate.setHours(0, 0, 0, 0);
+                    now.setDate(now.getDate() - 1);
+                    now.setHours(23, 59, 59, 999);
+                } else if (filterVal === '3days') {
+                    startDate.setDate(startDate.getDate() - 3);
+                    startDate.setHours(0, 0, 0, 0);
+                } else if (filterVal === '7days') {
+                    startDate.setDate(startDate.getDate() - 7);
+                    startDate.setHours(0, 0, 0, 0);
+                }
+
+                let filtered = sales.filter(x => {
+                    if (!x.timestamp) return false;
+                    const d = new Date(x.timestamp);
+                    return d >= startDate && d <= now;
+                });
+
+                // Cashier filtering
+                if (cashierFilterVal === 'no_cashier') {
+                    filtered = filtered.filter(x => !x.cashier);
+                } else if (cashierFilterVal !== 'all') {
+                    filtered = filtered.filter(x => x.cashier === cashierFilterVal);
+                }
+
+                // Payment filtering
+                if (paymentFilterVal !== 'all') {
+                    filtered = filtered.filter(x => {
+                        const method = x.paymentMethod || 'Nakit';
+                        if (paymentFilterVal === 'Nakit') {
+                            return method === 'Nakit' || method === 'Nakit (İADE)';
+                        }
+                        if (paymentFilterVal === 'POS') {
+                            return method === 'POS' || method === 'POS (İADE)';
+                        }
+                        if (paymentFilterVal === 'Nakit+POS') {
+                            return method.includes('Nakit+POS');
+                        }
+                        if (paymentFilterVal === 'Veresiye') {
+                            return method.includes('Veresiye');
+                        }
+                        return true;
+                    });
+                }
+
+                if (filtered.length === 0) {
+                    utils.showToast("Dışarı aktarılacak satış kaydı bulunamadı.", "warning");
+                    return;
+                }
+
+                const exportData = [];
+                filtered.forEach(sale => {
+                    const dateStr = new Date(sale.timestamp).toLocaleString('tr-TR');
+                    sale.items.forEach(item => {
+                        exportData.push({
+                            'Fiş No': `#${sale.id.toString().slice(-6)}`,
+                            'Tarih': dateStr,
+                            'Kasiyer': sale.cashier || 'Kasiyersiz İşlem',
+                            'Barkod': item.barcode,
+                            'Ürün Adı': item.name,
+                            'Miktar': item.quantity,
+                            'Birim Fiyat': item.price,
+                            'KDV Oranı': `%${item.kdv || 0}`,
+                            'Toplam Tutar': item.quantity * item.price,
+                            'Genel Toplam': sale.total_amount,
+                            'Ödeme Yöntemi': sale.paymentMethod || 'Nakit'
+                        });
+                    });
+                });
+
+                const success = await ipcRenderer.invoke('export-excel', { 
+                    data: exportData, 
+                    fileName: `Satis_Raporu_${filterVal}_${cashierFilterVal}_${paymentFilterVal}_${new Date().toISOString().slice(0,10)}.xlsx`                 });
+
+                if (success) {
+                    utils.showToast("Rapor başarıyla Excel'e aktarıldı.");
+                }
+            } catch (err) {
+                console.error("Export error:", err);
+                utils.showToast("Excel'e aktarılırken hata oluştu.", "error");
+            }
+        };
+    }
+
+    // --- FİYAT GÖR VE ŞİMŞEK ---
+    const priceCheckBtn = document.getElementById('price-check-btn');
+    const toggleQuickBtn = document.getElementById('toggle-quick-items');
+    const pcModal = document.getElementById('price-check-modal');
+    const pcInput = document.getElementById('pc-barcode-input');
+
+    const showPriceCheck = () => {
+        if (pcModal) {
+            pcModal.classList.add('active');
+            if (pcInput) { pcInput.value = ''; pcInput.focus(); }
+            document.getElementById('pc-result').style.display = 'none';
+            document.getElementById('pc-not-found').style.display = 'none';
+        }
+    };
+
+    if (priceCheckBtn) priceCheckBtn.onclick = showPriceCheck;
+    
+    if (toggleQuickBtn) {
+        const salesView = document.getElementById('sales-view');
+        // Restore quick items panel state from preference on startup
+        if (salesView && localStorage.getItem('hideQuickItems') === 'true') {
+            salesView.classList.add('hide-quick-items');
+        }
+
+        toggleQuickBtn.onclick = () => {
+            if (salesView) {
+                salesView.classList.toggle('hide-quick-items');
+                const isHidden = salesView.classList.contains('hide-quick-items');
+                localStorage.setItem('hideQuickItems', isHidden ? 'true' : 'false');
+            }
+        };
+    }
+
+    if (pcInput) {
+        pcInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                const bc = pcInput.value.trim();
+                const p = dbProducts.find(x => x.barcode === bc || (x.extraBarcodes && x.extraBarcodes.includes(bc)));
+                const res = document.getElementById('pc-result');
+                const err = document.getElementById('pc-not-found');
+                if (p) {
+                    document.getElementById('pc-name').textContent = p.name;
+                    document.getElementById('pc-price').textContent = `${p.price.toFixed(2)} ₺`;
+                    const sEl = document.getElementById('pc-stock');
+                    sEl.textContent = `${p.stock} ${p.unit || 'Adet'}`;
+                    sEl.style.color = p.stock < 10 ? 'var(--danger)' : 'var(--success)';
+                    res.style.display = 'block'; err.style.display = 'none';
+                } else {
+                    res.style.display = 'none'; err.style.display = 'block';
+                }
+                pcInput.value = '';
+            }
+        });
+    }
+
+    // Klavye Kısayolları (F1, F2, F10) ve Barkod Yakalama
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'F1') { e.preventDefault(); showPriceCheck(); }
+        if (e.key === 'F2') { e.preventDefault(); const suspBtn = document.getElementById('suspend-cart-btn'); if (suspBtn) suspBtn.click(); }
+        if (e.key === 'Escape') { document.querySelectorAll('.modal').forEach(m => m.classList.remove('active')); restoreFocus(); }
+        if (e.key === 'F10' || e.key === 'F12') { 
+            const finBtn = document.getElementById('finalize-sale');
+            if (finBtn) finBtn.click();
+        }
+
+        // Satış ekranındayken ve herhangi bir modül açık değilken tuşları barkod alanına yönlendir
+        const isSalesView = document.getElementById('sales-view').classList.contains('active');
+        const isModalOpen = Array.from(document.querySelectorAll('.modal')).some(m => m.classList.contains('active'));
+        const activeTag = document.activeElement.tagName;
+        
+        if (isSalesView && !isModalOpen && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA' && activeTag !== 'SELECT') {
+            // Sadece karakter basan tuşları yakala (kısayollar, ctrl, alt vb. hariç)
+            if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                const barcodeInput = document.getElementById('barcode-input');
+                if (barcodeInput) {
+                    barcodeInput.focus();
+                }
+            }
+        }
+    });
+
+    // Satış ekranında boş bir yere tıklandığında barkod giriş alanına geri odaklan
+    document.addEventListener('click', (e) => {
+        const salesView = document.getElementById('sales-view');
+        if (salesView && salesView.classList.contains('active')) {
+            const isModalOpen = Array.from(document.querySelectorAll('.modal')).some(m => m.classList.contains('active'));
+            if (!isModalOpen) {
+                const tag = e.target.tagName;
+                const isInteractive = tag === 'INPUT' || tag === 'BUTTON' || tag === 'SELECT' || tag === 'TEXTAREA' || 
+                                      e.target.closest('button') || e.target.closest('a') || e.target.closest('.nav-btn') || 
+                                      e.target.closest('.cart-item') || e.target.closest('.q-cash-btn');
+                if (!isInteractive) {
+                    const barcodeInput = document.getElementById('barcode-input');
+                    if (barcodeInput) barcodeInput.focus();
+                }
+            }
+        }
+    });
+
+    // Touch POS Mode Toggle (Ayrı Pencerede Aç)
+    const posModeToggleBtn = document.getElementById('pos-mode-toggle');
+    if (posModeToggleBtn) {
+        posModeToggleBtn.onclick = () => {
+            ipcRenderer.send('open-touch-window');
+        };
+    }
+
+    // Theme Toggle
+    const themeBtn = document.getElementById('theme-toggle');
+    if (themeBtn) {
+        themeBtn.onclick = () => {
+            document.body.classList.toggle('light-mode');
+            const isLight = document.body.classList.contains('light-mode');
+            localStorage.setItem('theme', isLight ? 'light' : 'dark');
+            themeBtn.querySelector('span').textContent = isLight ? 'light_mode' : 'dark_mode';
+        };
+    }
+
+    // Sidebar Collapse Toggle
+    const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
+    const sidebarEl = document.querySelector('.sidebar');
+    
+    if (toggleSidebarBtn && sidebarEl) {
+        // Restore sidebar state from preference on startup
+        if (localStorage.getItem('sidebarCollapsed') === 'true') {
+            sidebarEl.classList.add('collapsed');
+            const icon = toggleSidebarBtn.querySelector('.material-symbols-rounded');
+            if (icon) icon.textContent = 'menu';
+        }
+
+        toggleSidebarBtn.onclick = () => {
+            sidebarEl.classList.toggle('collapsed');
+            const isCollapsed = sidebarEl.classList.contains('collapsed');
+            const icon = toggleSidebarBtn.querySelector('.material-symbols-rounded');
+            if (icon) {
+                icon.textContent = isCollapsed ? 'menu' : 'menu_open';
+            }
+            localStorage.setItem('sidebarCollapsed', isCollapsed ? 'true' : 'false');
+        };
+    }
+
+    // Notifications Toggle & Clear
+    const notifBtn = document.getElementById('notification-btn');
+    const notifDropdown = document.getElementById('notification-dropdown');
+    const clearNotifBtn = document.getElementById('clear-notifications');
+    
+    if (clearNotifBtn) {
+        clearNotifBtn.onclick = () => {
+            const list = document.getElementById('notif-list');
+            const badge = document.getElementById('notif-badge');
+            if (list) list.innerHTML = '<div class="empty-notif">Bildirim yok</div>';
+            if (badge) { badge.textContent = '0'; badge.style.display = 'none'; }
+            utils.showToast("Bildirimler temizlendi");
+        };
+    }
+
+    if (notifBtn && notifDropdown) {
+        notifBtn.onclick = (e) => { e.stopPropagation(); notifDropdown.classList.toggle('active'); };
+        document.addEventListener('click', () => notifDropdown.classList.remove('active'));
+        notifDropdown.onclick = (e) => e.stopPropagation();
+    }
+
+    // --- ADD PRODUCT ---
+    const addProductBtn = document.getElementById('add-product-btn');
+    if (addProductBtn) addProductBtn.onclick = () => openProductModal(null);
+
+    // --- BARKOD OLUŞTURMA BUTONLARI ---
+    const btnGenNormal = document.getElementById('btn-generate-normal-barcode');
+    if (btnGenNormal) {
+        btnGenNormal.onclick = () => {
+            const bcInput = document.getElementById('p-barcode');
+            if (bcInput) {
+                bcInput.value = generateEAN13();
+                utils.showToast("Rastgele EAN-13 barkodu oluşturuldu.", "info");
+            }
+        };
+    }
+
+    const btnGenPlu = document.getElementById('btn-generate-plu-barcode');
+    if (btnGenPlu) {
+        btnGenPlu.onclick = () => {
+            const bcInput = document.getElementById('p-barcode');
+            if (bcInput) {
+                const currentVal = bcInput.value.trim();
+                const scalePrefixes = (localStorage.getItem('scalePrefix') || '27')
+                    .split(',')
+                    .map(p => p.trim())
+                    .filter(Boolean);
+                const prefix = scalePrefixes[0] || '27';
+                
+                const productForm = document.getElementById('product-form');
+                const isEdit = productForm && productForm.hasAttribute('data-original-barcode');
+                
+                // Eğer düzenleme modundaysa, varolan barkodu biçimlendirmek yerine doğrudan yeni bir tane üret
+                if (isEdit) {
+                    bcInput.value = generateNextPLUBarcode();
+                    utils.showToast("Sıradaki terazi PLU barkodu oluşturuldu.", "info");
+                } else if (currentVal && /^\d+$/.test(currentVal) && currentVal.length <= 5) {
+                    // Eğer kullanıcı alana kısa ve sayısal bir PLU girmişse (örn: 5 veya 123) bunu terazi barkoduna dönüştür
+                    const parsed = parseInt(currentVal, 10);
+                    const paddedPlu = String(parsed).padStart(5, '0');
+                    bcInput.value = `${prefix}${paddedPlu}`;
+                    utils.showToast(`Girilen PLU (${parsed}) terazi barkoduna dönüştürüldü.`, "success");
+                } else {
+                    // Alan boşsa veya sayısal değilse sıradaki boş PLU barkodunu ata
+                    bcInput.value = generateNextPLUBarcode();
+                    utils.showToast("Sıradaki terazi PLU barkodu oluşturuldu.", "info");
+                }
+            }
+        };
+    }
+
+    const productForm = document.getElementById('product-form');
+    if (productForm) {
+        productForm.onsubmit = async (e) => {
+            e.preventDefault();
+            const originalBarcode = productForm.getAttribute('data-original-barcode');
+            const barcodeVal = document.getElementById('p-barcode').value.trim();
+            const nameVal = document.getElementById('p-name').value.trim();
+
+            if (!barcodeVal) {
+                utils.showToast("Barkod alanı boş bırakılamaz!", "warning");
+                return;
+            }
+            if (!nameVal) {
+                utils.showToast("Ürün adı boş bırakılamaz!", "warning");
+                return;
+            }
+
+            // Ana barkod mükerrerlik/çakışma kontrolü
+            const conflictingProduct = dbProducts.find(x => {
+                const isMatch = x.barcode === barcodeVal || (x.extraBarcodes && x.extraBarcodes.includes(barcodeVal));
+                if (originalBarcode) {
+                    return isMatch && x.barcode !== originalBarcode;
+                } else {
+                    return isMatch;
+                }
+            });
+
+            if (conflictingProduct) {
+                utils.showToast(`Bu barkod (${barcodeVal}) zaten "${conflictingProduct.name}" ürününe tanımlı!`, "error");
+                return;
+            }
+
+            // Ek barkodların 20 limit kontrolü
+            const extraBarcodesToSave = (currentExtraBarcodes || []).slice(0, 20);
+
+            const p = {
+                barcode: barcodeVal,
+                name: nameVal,
+                price: parseFloat(document.getElementById('p-price').value) || 0,
+                stock: parseFloat(document.getElementById('p-stock').value) || 0,
+                unit: document.getElementById('p-unit').value,
+                kdv: parseInt(document.getElementById('p-kdv').value) || 0,
+                category: document.getElementById('p-category').value.trim(),
+                criticalStock: parseFloat(document.getElementById('p-critical-stock').value) || 10,
+                extraBarcodes: extraBarcodesToSave
+            };
+            if (await actions.saveProduct(p, originalBarcode)) {
+                const groupSelect = document.getElementById('p-quick-group-select');
+                const selectedGroup = groupSelect ? groupSelect.value : 'none';
+                
+                // Ürünü ve eski barkodunu tüm hızlı satış gruplarından temizle (yerine boş slot koyarak)
+                let oldIcon = 'inventory_2';
+                for (const g of Object.keys(quickGroups)) {
+                    const found = (quickGroups[g] || []).find(q => q && (q.barcode === originalBarcode || q.barcode === p.barcode));
+                    if (found && found.icon) {
+                        oldIcon = found.icon;
+                    }
+                    quickGroups[g] = (quickGroups[g] || []).map(q => {
+                        if (q && (q.barcode === originalBarcode || q.barcode === p.barcode)) {
+                            return { barcode: '', name: '', image: '', icon: 'inventory_2' };
+                        }
+                        return q;
+                    });
+                }
+
+                if (selectedGroup !== 'none') {
+                    if (!quickGroups[selectedGroup]) {
+                        quickGroups[selectedGroup] = [];
+                    }
+                    const limit = selectedGroup === "Genel" ? 50 : 32;
+                    
+                    // Boş slotları da dizide tuttuğumuz için, selectedGroup içinde ilk boş slotu bulup oraya yerleştirelim
+                    while (quickGroups[selectedGroup].length < limit) {
+                        quickGroups[selectedGroup].push({ barcode: '', name: '', image: '', icon: 'inventory_2' });
+                    }
+                    
+                    const emptySlotIdx = quickGroups[selectedGroup].findIndex(q => !q || !q.barcode);
+                    if (emptySlotIdx !== -1) {
+                        quickGroups[selectedGroup][emptySlotIdx] = { barcode: p.barcode, name: p.name, icon: oldIcon };
+                    } else {
+                        utils.showToast(`${selectedGroup} grubundaki limit (${limit} ürün) dolmuştur. Hızlı satışa eklenmedi.`, "warning");
+                    }
+                }
+                localStorage.setItem('quickGroups', JSON.stringify(quickGroups));
+                localStorage.setItem('quickItems', JSON.stringify(quickGroups["Genel"] || [])); // Legacy desteği
+                document.getElementById('product-modal').classList.remove('active');
+                await reloadData();
+            }
+        };
+    }
+
+    const addExtraBcBtn = document.getElementById('add-extra-barcode-btn');
+    const extraBcInput = document.getElementById('p-extra-barcode-input');
+    if (extraBcInput) {
+        extraBcInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault(); // Form gönderilmesini engelle
+                if (addExtraBcBtn) addExtraBcBtn.click();
+            }
+        });
+    }
+
+    if (addExtraBcBtn) {
+        addExtraBcBtn.onclick = () => {
+            const input = document.getElementById('p-extra-barcode-input');
+            const val = input.value.trim();
+            if (val) {
+                if (currentExtraBarcodes.length >= 20) {
+                    utils.showToast("Bir ürüne en fazla 20 adet ek barkod tanımlanabilir!", "warning");
+                    return;
+                }
+                if (currentExtraBarcodes.includes(val)) {
+                    utils.showToast("Bu barkod zaten bu ürünün ek barkod listesinde!", "warning");
+                    return;
+                }
+                
+                // Ana barkod ile çakışma kontrolü
+                const currentPrimary = document.getElementById('p-barcode').value.trim();
+                if (val === currentPrimary) {
+                    utils.showToast("Bu barkod zaten ürünün ana barkodudur!", "warning");
+                    return;
+                }
+
+                // Sistem genelinde başka bir üründe tanımlı mı kontrolü
+                const originalBarcode = document.getElementById('product-form')?.getAttribute('data-original-barcode');
+                const conflictingProduct = dbProducts.find(x => 
+                    (x.barcode === val && x.barcode !== originalBarcode) || 
+                    (x.extraBarcodes && x.extraBarcodes.includes(val) && x.barcode !== originalBarcode)
+                );
+                if (conflictingProduct) {
+                    utils.showToast(`Bu barkod zaten "${conflictingProduct.name}" ürününe kayıtlı!`, "error");
+                    return;
+                }
+
+                currentExtraBarcodes.push(val);
+                window.renderExtraBarcodes();
+                input.value = '';
+                input.focus();
+            }
+        };
+    }
+
+    // --- BARKOD ETİKET YAZDIRMA & SEÇİM İŞLEMLERİ ---
+    const selectAllCheckbox = document.getElementById('select-all-products');
+    const printSelectedBtn = document.getElementById('print-selected-labels-btn');
+    const deleteSelectedBtn = document.getElementById('delete-selected-btn');
+    const inventoryList = document.getElementById('inventory-list');
+
+    if (selectAllCheckbox) {
+        selectAllCheckbox.onchange = (e) => {
+            const paginated = invManager.getPaginatedProducts(
+                invManager.filterProducts(currentFilters.query, currentFilters), 
+                inventoryPage
+            );
+            if (e.target.checked) {
+                paginated.forEach(p => selectedProductsForLabel.add(p.barcode));
+            } else {
+                paginated.forEach(p => selectedProductsForLabel.delete(p.barcode));
+            }
+            // Re-render inventory checkboxes
+            document.querySelectorAll('.product-checkbox').forEach(cb => {
+                const bc = cb.getAttribute('data-barcode');
+                cb.checked = selectedProductsForLabel.has(bc);
+            });
+            updateSelectionUI();
+        };
+    }
+
+    if (inventoryList) {
+        inventoryList.addEventListener('change', (e) => {
+            if (e.target.classList.contains('product-checkbox')) {
+                const bc = e.target.getAttribute('data-barcode');
+                if (e.target.checked) {
+                    selectedProductsForLabel.add(bc);
+                } else {
+                    selectedProductsForLabel.delete(bc);
+                }
+                updateSelectionUI();
+            }
+        });
+    }
+
+    // Modal elements for Label Print
+    const labelModal = document.getElementById('label-modal');
+    const closeLabelModal = document.getElementById('close-label-modal');
+    const cancelLabelBtn = document.getElementById('cancel-label-btn');
+    const labelSizeSelect = document.getElementById('label-size-select');
+    const labelPaperSelect = document.getElementById('label-paper-select');
+    const labelOrientation = document.getElementById('label-orientation');
+    const orientationGroup = document.getElementById('orientation-group');
+    const a4Info = document.getElementById('a4-info');
+    const printLabelBtn = document.getElementById('print-label-btn');
+    const savePdfBtn = document.getElementById('save-pdf-btn');
+
+    const openLabelModal = () => {
+        if (!labelModal) return;
+        
+        // Show multi-selection info
+        const multiInfo = document.getElementById('label-multi-info');
+        const selectedCountText = document.getElementById('selected-count-text');
+        if (multiInfo && selectedCountText) {
+            selectedCountText.textContent = `${selectedProductsForLabel.size} ürün seçildi`;
+            multiInfo.style.display = 'block';
+        }
+        
+        updateLabelPreview();
+        updateLabelLayoutInfo();
+        labelModal.classList.add('active');
+    };
+
+    if (printSelectedBtn) {
+        printSelectedBtn.onclick = openLabelModal;
+    }
+
+    if (closeLabelModal) closeLabelModal.onclick = () => labelModal.classList.remove('active');
+    if (cancelLabelBtn) cancelLabelBtn.onclick = () => labelModal.classList.remove('active');
+
+    if (labelSizeSelect) labelSizeSelect.onchange = () => { updateLabelPreview(); updateLabelLayoutInfo(); };
+    if (labelPaperSelect) {
+        labelPaperSelect.onchange = (e) => {
+            const isA4 = e.target.value === 'a4';
+            if (orientationGroup) orientationGroup.style.display = isA4 ? 'block' : 'none';
+            if (a4Info) a4Info.style.display = isA4 ? 'block' : 'none';
+            if (savePdfBtn) savePdfBtn.style.display = isA4 ? 'inline-flex' : 'none';
+            updateLabelLayoutInfo();
+        };
+    }
+    if (labelOrientation) labelOrientation.onchange = () => updateLabelLayoutInfo();
+
+    if (printLabelBtn) {
+        printLabelBtn.onclick = async () => {
+            if (selectedProductsForLabel.size === 0) return;
+            const products = Array.from(selectedProductsForLabel).map(bc => dbProducts.find(p => p.barcode === bc)).filter(Boolean);
+            const size = labelSizeSelect.value;
+            const paper = labelPaperSelect.value;
+            
+            let htmlContent = '';
+            if (paper === 'a4') {
+                const orientation = labelOrientation.value;
+                htmlContent = generateA4PrintHtml(products, size, orientation);
+            } else {
+                htmlContent = generateThermalPrintHtml(products, size);
+            }
+            
+            utils.showToast("Yazdırılıyor...");
+            try {
+                await ipcRenderer.invoke('print-label-sheet', { html: htmlContent });
+                labelModal.classList.remove('active');
+            } catch(e) {
+                utils.showToast("Yazdırma hatası: " + e.message, "error");
+            }
+        };
+    }
+
+    if (savePdfBtn) {
+        savePdfBtn.onclick = async () => {
+            if (selectedProductsForLabel.size === 0) return;
+            const products = Array.from(selectedProductsForLabel).map(bc => dbProducts.find(p => p.barcode === bc)).filter(Boolean);
+            const size = labelSizeSelect.value;
+            const orientation = labelOrientation.value;
+            const htmlContent = generateA4PrintHtml(products, size, orientation);
+            
+            const timestamp = new Date().toISOString().split('T')[0];
+            const fileName = `Etiketler_${timestamp}.pdf`;
+            
+            try {
+                const success = await ipcRenderer.invoke('save-to-pdf', { 
+                    html: htmlContent, 
+                    fileName, 
+                    landscape: orientation === 'landscape' 
+                });
+                if (success) {
+                    utils.showToast("PDF başarıyla kaydedildi.");
+                    labelModal.classList.remove('active');
+                }
+            } catch(e) {
+                utils.showToast("PDF kaydetme hatası: " + e.message, "error");
+            }
+        };
+    }
+
+    if (deleteSelectedBtn) {
+        deleteSelectedBtn.onclick = async () => {
+            const count = selectedProductsForLabel.size;
+            if (count === 0) return;
+            
+            utils.showCustomConfirm(
+                "Toplu Ürün Silme",
+                `Seçilen ${count} ürünü silmek istediğinize emin misiniz? Bu işlem geri alınamaz!`,
+                async () => {
+                    try {
+                        let successCount = 0;
+                        for (const bc of selectedProductsForLabel) {
+                            const res = await ipcRenderer.invoke('delete-product', bc);
+                            if (res) successCount++;
+                        }
+                        selectedProductsForLabel.clear();
+                        if (selectAllCheckbox) selectAllCheckbox.checked = false;
+                        await reloadData();
+                        utils.showToast(`${successCount} ürün başarıyla silindi.`);
+                        notifs.addNotification(`${successCount} ürün toplu olarak silindi.`, "delete");
+                        updateSelectionUI();
+                    } catch(e) {
+                        utils.showToast("Silme hatası oluştu: " + e.message, "error");
+                    }
+                }
+            );
+        };
+    }
+
+    // --- YEDEKLEME BUTON DİNLEYİCİLERİ ---
+    const runBackupBtn = document.getElementById('run-backup-btn');
+    if (runBackupBtn) {
+        runBackupBtn.onclick = () => window.createManualBackup();
+    }
+
+    const importBackupBtn = document.getElementById('import-backup-btn');
+    if (importBackupBtn) {
+        importBackupBtn.onclick = async () => {
+            try {
+                const data = await ipcRenderer.invoke('restore-backup-file-dialog');
+                if (data) {
+                    utils.showCustomConfirm(
+                        "Veri Geri Yükleme",
+                        "Dosyadan veri geri yüklemek istediğinize emin misiniz? Mevcut tüm verileriniz silinecektir!",
+                        async () => {
+                            try {
+                                await window.restoreFromBackupData(data);
+                            } catch (e) {
+                                utils.showToast("Geri yükleme hatası: " + e.message, "error");
+                            }
+                        }
+                    );
+                }
+            } catch (err) {
+                console.error("Import backup error:", err);
+            }
+        };
+    }
+
+    // --- TERAZİ PLU EXPORT DİNLEYİCİLERİ ---
+    const exportScaleExcelBtn = document.getElementById('export-scale-excel-btn');
+    if (exportScaleExcelBtn) {
+        exportScaleExcelBtn.onclick = async () => {
+            const scalePrefixes = (localStorage.getItem('scalePrefix') || '27')
+                .split(',')
+                .map(p => p.trim())
+                .filter(Boolean);
+                
+            const scaleProducts = dbProducts.filter(p => {
+                const isKg = p.unit?.toLowerCase() === 'kg';
+                const plu = getPluFromBarcode(p.barcode, scalePrefixes);
+                return isKg || plu !== null;
+            }).map(p => {
+                let plu = getPluFromBarcode(p.barcode, scalePrefixes);
+                if (plu === null) {
+                    const parsed = parseInt(p.barcode, 10);
+                    plu = (!isNaN(parsed) && parsed < 100000) ? parsed : 999;
+                }
+                
+                let fullScaleBarcode = p.barcode;
+                if (p.barcode.length <= 5) {
+                    const prefix = scalePrefixes[0] || '27';
+                    const paddedPlu = String(plu).padStart(5, '0');
+                    fullScaleBarcode = `${prefix}${paddedPlu}`;
+                }
+                
+                return {
+                    "PLU": plu,
+                    "Barkod": fullScaleBarcode,
+                    "Urun_Adi": p.name,
+                    "Fiyat": parseFloat(p.price) || 0,
+                    "Birim": p.unit || "kg"
+                };
+            });
+            
+            if (scaleProducts.length === 0) {
+                utils.showToast("Terazi için uygun ürün bulunamadı (Birim: kg veya PLU barkodlu ürünler).", "warning");
+                return;
+            }
+            
+            scaleProducts.sort((a, b) => a.PLU - b.PLU);
+            
+            const timestamp = new Date().toISOString().split('T')[0];
+            const fileName = `Terazi_PLU_Listesi_${timestamp}.xlsx`;
+            
+            try {
+                const result = await ipcRenderer.invoke('export-excel', { data: scaleProducts, fileName });
+                if (result) utils.showToast("Terazi Excel dosyası başarıyla kaydedildi.", "success");
+            } catch (err) {
+                console.error("Scale excel export error:", err);
+                utils.showToast("Dosya kaydedilirken hata oluştu: " + err.message, "error");
+            }
+        };
+    }
+
+    const exportScaleTxtBtn = document.getElementById('export-scale-txt-btn');
+    if (exportScaleTxtBtn) {
+        exportScaleTxtBtn.onclick = async () => {
+            const scalePrefixes = (localStorage.getItem('scalePrefix') || '27')
+                .split(',')
+                .map(p => p.trim())
+                .filter(Boolean);
+                
+            const scaleProducts = dbProducts.filter(p => {
+                const isKg = p.unit?.toLowerCase() === 'kg';
+                const plu = getPluFromBarcode(p.barcode, scalePrefixes);
+                return isKg || plu !== null;
+            }).map(p => {
+                let plu = getPluFromBarcode(p.barcode, scalePrefixes);
+                if (plu === null) {
+                    const parsed = parseInt(p.barcode, 10);
+                    plu = (!isNaN(parsed) && parsed < 100000) ? parsed : 999;
+                }
+                
+                let fullScaleBarcode = p.barcode;
+                if (p.barcode.length <= 5) {
+                    const prefix = scalePrefixes[0] || '27';
+                    const paddedPlu = String(plu).padStart(5, '0');
+                    fullScaleBarcode = `${prefix}${paddedPlu}`;
+                }
+                
+                return {
+                    "PLU": plu,
+                    "Barkod": fullScaleBarcode,
+                    "Urun_Adi": p.name,
+                    "Fiyat": parseFloat(p.price) || 0,
+                    "Birim": p.unit || "kg"
+                };
+            });
+            
+            if (scaleProducts.length === 0) {
+                utils.showToast("Terazi için uygun ürün bulunamadı (Birim: kg veya PLU barkodlu ürünler).", "warning");
+                return;
+            }
+            
+            scaleProducts.sort((a, b) => a.PLU - b.PLU);
+            
+            let txtContent = "PLU\tBarkod\tUrun_Adi\tFiyat\tBirim\n";
+            scaleProducts.forEach(sp => {
+                txtContent += `${sp.PLU}\t${sp.Barkod}\t${sp.Urun_Adi}\t${sp.Fiyat.toFixed(2)}\t${sp.Birim}\n`;
+            });
+            
+            const timestamp = new Date().toISOString().split('T')[0];
+            const fileName = `Terazi_PLU_Listesi_${timestamp}.txt`;
+            
+            try {
+                const result = await ipcRenderer.invoke('save-txt-dialog', { data: txtContent, fileName });
+                if (result) utils.showToast("Terazi TXT dosyası başarıyla kaydedildi.", "success");
+            } catch (err) {
+                console.error("Scale txt export error:", err);
+                utils.showToast("Dosya kaydedilirken hata oluştu: " + err.message, "error");
+            }
+        };
+    }
+}
+
+// ---------------------------------------------------------
+// 6. UI RENDERERS
+// ---------------------------------------------------------
+
+function renderQuickButtons(filtered = null) {
+    const grid = document.getElementById('quick-items-grid');
+    if (!grid) return;
+    if (filtered) {
+        grid.innerHTML = filtered.map(p => `<button class="quick-item-btn search-result" onclick="window.addByBarcode('${p.barcode}')"><span class="material-symbols-rounded">inventory_2</span><div class="q-name-text">${p.name}</div><div class="q-price-text">${p.price.toFixed(2)} ₺</div></button>`).join('');
+    } else {
+        const genelGroup = quickGroups["Genel"] || [];
+        const validItems = genelGroup.filter(item => item && item.barcode);
+        if (validItems.length > 0) uiManager.renderQuickButtons(validItems, dbProducts, 'quick-items-grid');
+        else grid.innerHTML = '<div style="padding:20px; color:var(--text-muted); font-size:12px;">Hızlı ürün ayarlanmamış.</div>';
+    }
+}
+
+function renderInventory(append = false) {
+    const list = document.getElementById('inventory-list');
+    if (!list) return;
+    
+    const filtered = invManager.filterProducts(currentFilters.query, currentFilters);
+
+    const varsEl = document.getElementById('inv-total-variants');
+    if (varsEl) varsEl.textContent = filtered.length;
+
+    let totalAdet = 0;
+    let totalKg = 0;
+    filtered.forEach(p => {
+        const stockVal = parseFloat(p.stock) || 0;
+        const unit = (p.unit || 'adet').toLowerCase().trim();
+        if (unit === 'kg') {
+            totalKg += stockVal;
+        } else {
+            totalAdet += stockVal;
+        }
+    });
+
+    const adetEl = document.getElementById('inv-total-stock-adet');
+    const kgEl = document.getElementById('inv-total-stock-kg');
+    if (adetEl) adetEl.textContent = `${totalAdet.toLocaleString('tr-TR')} Adet`;
+    if (kgEl) kgEl.textContent = `${totalKg.toLocaleString('tr-TR', { minimumFractionDigits: 0, maximumFractionDigits: 3 })} Kg`;
+
+    const paginated = invManager.getPaginatedProducts(filtered, inventoryPage);
+    const html = paginated.map((p, idx) => `
+        <tr>
+            <td style="text-align:center; font-weight:600; color:var(--text-muted);">${idx + 1}</td>
+            <td style="text-align:center;">
+                <input type="checkbox" class="product-checkbox" data-barcode="${p.barcode}" ${selectedProductsForLabel.has(p.barcode) ? 'checked' : ''}>
+            </td>
+            <td style="font-family:monospace;">${p.barcode}</td>
+            <td style="font-weight:500;">${p.name}</td>
+            <td><span class="badge ${p.stock < (p.criticalStock !== undefined ? parseFloat(p.criticalStock) : 10) ? 'badge-warning' : 'badge-success'}">${p.stock}</span></td>
+            <td style="font-weight:500;">${(p.unit || 'adet').toUpperCase()}</td>
+            <td>%${p.kdv||0}</td>
+            <td>
+                <span style="font-size:12px; color:var(--text-main); background:rgba(255,255,255,0.08); padding:3px 8px; border-radius:6px; display:inline-block;">
+                    ${p.category || 'Diğer'}
+                </span>
+            </td>
+            <td style="font-weight:600;">${p.price.toFixed(2)} ₺</td>
+            <td>
+                <div style="display:flex; gap:5px;">
+                    <button onclick="window.editProduct('${p.barcode}')" class="btn-icon" title="Düzenle"><span class="material-symbols-rounded" style="font-size:18px;">edit</span></button>
+                    <button onclick="window.deleteProduct('${p.barcode}')" class="btn-icon danger" title="Sil"><span class="material-symbols-rounded" style="font-size:18px;">delete</span></button>
+                </div>
+            </td>
+        </tr>`).join('');
+    if (append) list.insertAdjacentHTML('beforeend', html); else list.innerHTML = html;
+    updateSelectionUI();
+    updateSortHeadersUI();
+}
+
+function renderCart() {
+    const cart = cartManager.getCart();
+    const list = document.getElementById('cart-items-list');
+    if (!list) return;
+    list.innerHTML = cart.length > 0 ? cart.map((item, idx) => {
+        const isKg = (item.unit || 'adet').toLowerCase().trim() === 'kg';
+        const qtyStep = isKg ? '0.001' : '1';
+        return `<div class="cart-item"><div class="item-info"><span>${item.name}</span><small>${item.barcode} | KDV: %${item.kdv !== undefined ? item.kdv : currentKdvRate}</small></div><div class="item-qty"><button onclick="window.updateQty(${idx}, -1)">-</button><input type="number" class="cart-qty-input" value="${item.quantity}" step="${qtyStep}" min="0.001" onchange="window.setCartItemQty(${idx}, this.value)" oninput="window.setCartItemQtyLive(${idx}, this.value)"><button onclick="window.updateQty(${idx}, 1)">+</button></div><div class="item-price-details"><span class="unit-price">${item.price.toFixed(2)} ₺</span><span class="total-price">${(item.price * item.quantity).toFixed(2)} ₺</span></div><button onclick="window.deleteFromCart(${idx})" class="delete-btn"><span class="material-symbols-rounded">delete</span></button></div>`;
+    }).join('') : '<div class="empty-cart-msg">Sepet Boş</div>';
+    const totals = cartManager.calculateTotals(currentKdvRate);
+    const subtotalEl = document.getElementById('subtotal');
+    const taxEl = document.getElementById('tax');
+    const taxLabelEl = document.getElementById('tax-label');
+    const totalEl = document.getElementById('total-amount');
+
+    if (subtotalEl) subtotalEl.textContent = `${totals.subtotal.toFixed(2)} ₺`;
+    if (taxEl) taxEl.textContent = `${totals.tax.toFixed(2)} ₺`;
+    
+    let labelText = `KDV (%${currentKdvRate})`;
+    if (cart.length > 0) {
+        const distinctKdvRates = [...new Set(cart.map(item => item.kdv !== undefined ? item.kdv : currentKdvRate))].sort((a, b) => a - b);
+        if (distinctKdvRates.length === 1) {
+            labelText = `KDV (%${distinctKdvRates[0]})`;
+        } else {
+            labelText = `KDV (Çoklu: %${distinctKdvRates.join(', %')})`;
+        }
+    }
+    if (taxLabelEl) taxLabelEl.textContent = labelText;
+    if (totalEl) totalEl.textContent = `${totals.total.toFixed(2)} ₺`;
+    
+    // Nakit+POS aktifse tutarları sepet değişimine göre güncelle
+    const btnMixed = document.getElementById('btn-mixed');
+    if (btnMixed && btnMixed.classList.contains('active')) {
+        const cashInput = document.getElementById('mixed-cash-amount');
+        const posInput = document.getElementById('mixed-pos-amount');
+        if (cashInput && posInput) {
+            let cashVal = parseFloat(cashInput.value) || 0;
+            if (cashVal > totals.total) {
+                cashVal = totals.total;
+            }
+            const posVal = totals.total - cashVal;
+            cashInput.value = cashVal.toFixed(2);
+            posInput.value = posVal.toFixed(2);
+        }
+    }
+}
+
+// ---------------------------------------------------------
+// 7. HELPERS
+// ---------------------------------------------------------
+
+window.renderExtraBarcodes = () => {
+    const list = document.getElementById('extra-barcodes-list');
+    const count = document.getElementById('extra-barcode-count');
+    if (!list) return;
+    list.innerHTML = currentExtraBarcodes.map((bc, idx) => `
+        <span class="pill" style="display:inline-flex; align-items:center; gap:4px; background:rgba(255,255,255,0.1); padding:2px 6px; border-radius:4px; font-size:11px; margin-right:4px; margin-bottom:4px;">
+            ${bc} 
+            <button type="button" onclick="window.removeExtraBarcode(${idx})" style="background:none; border:none; color:var(--text-muted); cursor:pointer; display:flex; align-items:center; justify-content:center;">
+                <span class="material-symbols-rounded" style="font-size:12px;">close</span>
+            </button>
+        </span>
+    `).join('');
+    if (count) count.textContent = `(${currentExtraBarcodes.length})`;
+};
+
+function openProductModal(barcode = null, forceNew = false) {
+    if (!isActiveCashierAdmin()) {
+        utils.showToast("Ürün eklemek veya düzenlemek için yönetici yetkisi gerekiyor.", "warning");
+        return;
+    }
+    const modal = document.getElementById('product-modal');
+    if (!modal) return;
+    const isEdit = !!barcode && !forceNew;
+    const titleEl = document.getElementById('modal-title');
+    if (titleEl) titleEl.textContent = isEdit ? 'Ürün Düzenle' : 'Yeni Ürün Ekle';
+    
+    const bcInput = document.getElementById('p-barcode');
+    if (bcInput) bcInput.readOnly = false; // Barkod düzenlenebilir olsun
+
+    // Hızlı Satış Grubu seçeneklerini dinamik olarak doldur
+    const groupSelect = document.getElementById('p-quick-group-select');
+    if (groupSelect) {
+        groupSelect.innerHTML = '<option value="none">Hızlı Satışta Yok (Ekleme)</option>';
+        const groups = Object.keys(quickGroups || { "Genel": [] });
+        groups.forEach(g => {
+            const option = document.createElement('option');
+            option.value = g;
+            option.textContent = g;
+            groupSelect.appendChild(option);
+        });
+    }
+
+    const form = document.getElementById('product-form');
+    if (isEdit) {
+        if (form) form.setAttribute('data-original-barcode', barcode);
+        const p = dbProducts.find(x => x.barcode === barcode);
+        if (p) {
+            if (bcInput) bcInput.value = p.barcode;
+            document.getElementById('p-name').value = p.name;
+            document.getElementById('p-price').value = p.price;
+            document.getElementById('p-stock').value = p.stock;
+            document.getElementById('p-unit').value = p.unit || 'adet';
+            document.getElementById('p-kdv').value = p.kdv || '0';
+            document.getElementById('p-category').value = p.category || 'Diğer';
+            document.getElementById('p-critical-stock').value = p.criticalStock !== undefined ? p.criticalStock : 10;
+            currentExtraBarcodes = p.extraBarcodes ? [...p.extraBarcodes] : [];
+            
+            // Hızlı satış grubunu seçili yap
+            let foundGroup = 'none';
+            for (const g of Object.keys(quickGroups)) {
+                if ((quickGroups[g] || []).some(q => q.barcode === p.barcode)) {
+                    foundGroup = g;
+                    break;
+                }
+            }
+            if (groupSelect) groupSelect.value = foundGroup;
+        }
+    } else {
+        if (form) {
+            form.reset();
+            form.removeAttribute('data-original-barcode');
+        }
+        currentExtraBarcodes = [];
+        if (bcInput) bcInput.value = barcode || '';
+        document.getElementById('p-category').value = 'Diğer';
+        document.getElementById('p-critical-stock').value = 10;
+        if (groupSelect) groupSelect.value = 'none';
+    }
+    
+    window.renderExtraBarcodes();
+    modal.classList.add('active');
+}
+
+function handleBarcode(barcode) {
+    if (!barcode) return;
+
+    // Terazi barkodu kontrolü
+    const scalePrefixes = (localStorage.getItem('scalePrefix') || '27')
+        .split(',')
+        .map(p => p.trim())
+        .filter(Boolean);
+        
+    const isScaleBarcode = barcode.length === 13 && scalePrefixes.some(prefix => barcode.startsWith(prefix));
+    
+    // Miktar çarpanını al ve sıfırla
+    const activeQty = touchQuantityMultiplier;
+    numpadBuffer = "";
+    touchQuantityMultiplier = 1;
+    updateNumpadQtyButton();
+
+    if (isScaleBarcode) {
+        // Terazi barkod formatı: PP + PLU(5) + GRAM(5) + CHECKDIGIT(1)
+        // Örn: 27 00015 01500 4 (27 prefix, 00015 PLU, 01500 -> 1.5kg, 4 check digit)
+        const plu = barcode.substring(2, 7);
+        const weightStr = barcode.substring(7, 12);
+        const weightKg = parseInt(weightStr, 10) / 1000;
+        
+        const pluIntStr = parseInt(plu, 10).toString();
+        
+        const p = dbProducts.find(x => 
+            x.barcode === plu || 
+            x.barcode === pluIntStr || 
+            (x.extraBarcodes && (x.extraBarcodes.includes(plu) || x.extraBarcodes.includes(pluIntStr)))
+        );
+        
+        if (p) {
+            const finalQty = (isRefundMode ? -1 : 1) * weightKg * activeQty;
+            cartManager.addToCart(p, finalQty);
+            renderCart();
+            utils.showToast(p.name + ` x${Math.abs(finalQty).toFixed(3)} Kg ${isRefundMode ? 'iade ' : ''}eklendi.`);
+        } else {
+            utils.showToast(`Terazi ürünü (PLU: ${pluIntStr}) bulunamadı.`, "error");
+        }
+    } else {
+        // Normal Barkod Okuma Mantığı
+        const p = dbProducts.find(x => x.barcode === barcode || (x.extraBarcodes && x.extraBarcodes.includes(barcode)));
+        if (p) { 
+            const finalQty = (isRefundMode ? -1 : 1) * activeQty;
+            cartManager.addToCart(p, finalQty); 
+            renderCart(); 
+            utils.showToast(p.name + ` x${Math.abs(finalQty)} ${isRefundMode ? 'iade ' : ''}eklendi.`); 
+        } else {
+            utils.showToast("Ürün bulunamadı.", "error");
+        }
+    }
+}
+
+function handleLiveSearch(query) {
+    if (!query) { renderQuickButtons(); return; }
+    const q = query.toLowerCase().trim();
+    const filtered = dbProducts.filter(p => 
+        p.name.toLowerCase().includes(q) || 
+        p.barcode.includes(q) ||
+        (p.extraBarcodes && p.extraBarcodes.some(eb => eb.toLowerCase().includes(q)))
+    );
+    renderQuickButtons(filtered);
+}
+
+function showView(id) {
+    if (id === 'inventory-view' || id === 'reports-view' || id === 'invoices-view' || id === 'customers-view') {
+        if (!isActiveCashierAdmin() && !hasSettingsPermission(id)) {
+            utils.showToast("Bu bölüme erişim yetkiniz bulunmamaktadır.", "warning");
+            return false;
+        }
+    }
+    if (id === 'settings-view') {
+        if (!isActiveCashierAdmin() && !hasAnySettingsPermission()) {
+            utils.showToast("Bu bölüme erişim yetkiniz bulunmamaktadır.", "warning");
+            return false;
+        }
+    }
+    document.querySelectorAll('.view-container').forEach(v => v.classList.remove('active'));
+    const t = document.getElementById(id);
+    if (t) {
+        t.classList.add('active');
+        
+        // Dokunmatik kasa modu butonu sadece satış ekranında görünsün
+        const posToggle = document.getElementById('pos-mode-toggle');
+        if (posToggle) {
+            posToggle.style.display = (id === 'sales-view') ? 'flex' : 'none';
+        }
+ 
+        if (id === 'reports-view') window.renderReports();
+        if (id === 'customers-view') window.renderCustomersList();
+        if (id === 'invoices-view') {
+            window.renderInvoicesList();
+            window.renderSuppliersList();
+        }
+        if (id === 'settings-view') {
+            showSettingsSubGroup(null);
+            populateSettingsGroupSelect();
+            const titleEl = document.getElementById('quick-settings-title-text');
+            if (titleEl) {
+                titleEl.textContent = `Hızlı Ürün Ayarları (${activeSettingsGroup} Grubu - ${activeSettingsGroup === "Genel" ? 50 : 32} Ürün)`;
+            }
+            uiManager.renderQuickItemsSettings(quickGroups[activeSettingsGroup] || [], dbProducts, activeSettingsGroup === "Genel" ? 50 : 32);
+            window.loadSettingsBackupsUI().catch(console.error);
+        }
+    }
+}
+
+function showSettingsSubGroup(groupId) {
+    const mainMenu = document.getElementById('settings-main-menu');
+    const backBtn = document.getElementById('btn-settings-back');
+    const titleEl = document.getElementById('settings-title-heading');
+    
+    const subGroups = [
+        'settings-group-general',
+        'settings-group-quick-products',
+        'settings-group-scale',
+        'settings-group-pos',
+        'settings-group-touch',
+        'settings-group-cashier',
+        'settings-group-backup'
+    ];
+    
+    if (!groupId) {
+        if (mainMenu) mainMenu.style.display = 'grid';
+        if (backBtn) backBtn.style.display = 'none';
+        if (titleEl) titleEl.textContent = 'Uygulama Ayarları';
+        subGroups.forEach(gId => {
+            const el = document.getElementById(gId);
+            if (el) el.style.display = 'none';
+        });
+    } else {
+        if (mainMenu) mainMenu.style.display = 'none';
+        if (backBtn) backBtn.style.display = 'flex';
+        
+        const groupTitles = {
+            'settings-group-general': 'Genel Ayarlar',
+            'settings-group-quick-products': 'Hızlı Ürün Ayarları',
+            'settings-group-scale': 'Terazi Entegrasyonu',
+            'settings-group-pos': 'POS Entegrasyonu',
+            'settings-group-touch': 'Dokunmatik Ekran Ayarları',
+            'settings-group-cashier': 'Kasiyer Yönetimi',
+            'settings-group-backup': 'Yedekleme & Veri Yönetimi'
+        };
+        if (titleEl) titleEl.textContent = groupTitles[groupId] || 'Ayarlar';
+        
+        subGroups.forEach(gId => {
+            const el = document.getElementById(gId);
+            if (el) el.style.display = (gId === groupId) ? 'flex' : 'none';
+        });
+    }
+}
+
+function updateSidebarUI(bn, un) {
+    const u = document.getElementById('sidebar-user-name'), l = document.getElementById('app-logo-text');
+    if (u) u.textContent = un; if (l) l.innerHTML = `<span>${bn}</span>`;
+}
+
+function populateSettingsGroupSelect() {
+    const select = document.getElementById('settings-quick-group-select');
+    if (!select) return;
+    
+    const groups = Object.keys(quickGroups);
+    const sortedGroups = ["Genel", ...groups.filter(g => g !== "Genel")];
+    
+    select.innerHTML = sortedGroups.map(g => `<option value="${g}">${g}</option>`).join('');
+    select.value = activeSettingsGroup;
+}
+
+function applyTouchScale(scale) {
+    const salesView = document.getElementById('sales-view');
+    if (!salesView) return;
+    salesView.classList.remove('touch-scale-small', 'touch-scale-medium', 'touch-scale-large');
+    salesView.classList.add(`touch-scale-${scale}`);
+}
+
+function applyQuickImageSize(size) {
+    document.documentElement.style.setProperty('--quick-item-img-size', size + 'px');
+}
+
+function restoreFocus() { 
+    const i = document.getElementById('barcode-input'); 
+    if(i) { 
+        i.value = ''; 
+        i.focus(); 
+        const c = document.getElementById('clear-barcode-btn'); 
+        if(c) c.style.display = 'none'; 
+    } 
+}
+
+function getPluFromBarcode(barcode, scalePrefixes) {
+    if (!barcode) return null;
+    
+    // Check if it matches PP + PLU format (7 digits or 13 digits)
+    for (const prefix of scalePrefixes) {
+        if (barcode.startsWith(prefix)) {
+            if (barcode.length >= 7) {
+                const pluPart = barcode.substring(prefix.length, 7);
+                const val = parseInt(pluPart, 10);
+                if (!isNaN(val)) return val;
+            }
+        }
+    }
+    
+    // If it's a purely numeric short barcode (e.g. 15 or 00015)
+    if (barcode.length <= 5 && /^\d+$/.test(barcode)) {
+        return parseInt(barcode, 10);
+    }
+    
+    return null;
+}
+
+function generateEAN13() {
+    let code = "869"; // Turkey prefix
+    for (let i = 0; i < 9; i++) {
+        code += Math.floor(Math.random() * 10);
+    }
+    // Calculate EAN-13 checksum
+    let sum = 0;
+    for (let i = 0; i < 12; i++) {
+        let val = parseInt(code[i], 10);
+        sum += (i % 2 === 0) ? val : val * 3;
+    }
+    let checksum = (10 - (sum % 10)) % 10;
+    return code + checksum;
+}
+
+function generateNextPLUBarcode() {
+    const scalePrefixes = (localStorage.getItem('scalePrefix') || '27')
+        .split(',')
+        .map(p => p.trim())
+        .filter(Boolean);
+    const prefix = scalePrefixes[0] || '27';
+    
+    let maxPlu = 0;
+    dbProducts.forEach(p => {
+        // Sadece ayarlardaki terazi prefix'lerinden biriyle başlayan barkodları PLU taramasına dahil et
+        const startsWithScalePrefix = scalePrefixes.some(pref => p.barcode && p.barcode.startsWith(pref));
+        if (startsWithScalePrefix) {
+            const plu = getPluFromBarcode(p.barcode, scalePrefixes);
+            if (plu !== null && plu > maxPlu && plu < 100000) {
+                maxPlu = plu;
+            }
+        }
+    });
+    
+    const nextPlu = maxPlu + 1;
+    const paddedPlu = String(nextPlu).padStart(5, '0');
+    return `${prefix}${paddedPlu}`;
+}
+
+
+
+// --- SEÇİM & ETİKET DESTEK FONKSİYONLARI ---
+function getA4Layout(size, orientation) {
+    const [wMm, hMm] = size.split('x').map(Number);
+    const gap = 2; // 2mm gap
+    const margin = 5; // 5mm margin
+    
+    const pageW = orientation === 'portrait' ? 210 : 297;
+    const pageH = orientation === 'portrait' ? 297 : 210;
+    
+    const printableW = pageW - 2 * margin;
+    const printableH = pageH - 2 * margin;
+    
+    const cols = Math.floor((printableW + gap) / (wMm + gap));
+    const rows = Math.floor((printableH + gap) / (hMm + gap));
+    const perPage = cols * rows;
+    
+    return { cols, rows, perPage };
+}
+
+function updateSelectionUI() {
+    const selectAllCheckbox = document.getElementById('select-all-products');
+    const printSelectedBtn = document.getElementById('print-selected-labels-btn');
+    const deleteSelectedBtn = document.getElementById('delete-selected-btn');
+    const count = selectedProductsForLabel.size;
+    
+    if (count > 0) {
+        if (printSelectedBtn) printSelectedBtn.style.display = 'inline-flex';
+        if (deleteSelectedBtn) deleteSelectedBtn.style.display = 'inline-flex';
+    } else {
+        if (printSelectedBtn) printSelectedBtn.style.display = 'none';
+        if (deleteSelectedBtn) deleteSelectedBtn.style.display = 'none';
+    }
+    
+    if (selectAllCheckbox) {
+        const paginated = invManager.getPaginatedProducts(
+            invManager.filterProducts(currentFilters.query, currentFilters), 
+            inventoryPage
+        );
+        if (paginated.length > 0 && paginated.every(p => selectedProductsForLabel.has(p.barcode))) {
+            selectAllCheckbox.checked = true;
+        } else {
+            selectAllCheckbox.checked = false;
+        }
+    }
+}
+
+function updateSortHeadersUI() {
+    document.querySelectorAll('.product-table th.sortable').forEach(th => {
+        const col = th.getAttribute('data-sort');
+        const iconSpan = th.querySelector('.material-symbols-rounded');
+        if (iconSpan) {
+            if (currentFilters.sortCol === col) {
+                iconSpan.textContent = currentFilters.sortDir === 'asc' ? 'arrow_upward' : 'arrow_downward';
+                th.classList.add('sorted');
+            } else {
+                iconSpan.textContent = 'unfold_more';
+                th.classList.remove('sorted');
+            }
+        }
+    });
+}
+
+function updateLabelPreview() {
+    if (selectedProductsForLabel.size === 0) return;
+    
+    const firstBarcode = Array.from(selectedProductsForLabel)[0];
+    const product = dbProducts.find(p => p.barcode === firstBarcode);
+    if (!product) return;
+    
+    const size = document.getElementById('label-size-select').value;
+    const [wMm, hMm] = size.split('x').map(Number);
+    
+    const previewContainer = document.getElementById('label-preview');
+    if (previewContainer) {
+        previewContainer.style.width = (wMm * 4.5) + 'px';
+        previewContainer.style.height = (hMm * 4.5) + 'px';
+        previewContainer.style.padding = '8px';
+        
+        document.getElementById('lp-name').textContent = product.name;
+        document.getElementById('lp-price').textContent = `${product.price.toFixed(2)} ₺`;
+        
+        try {
+            window.JsBarcode("#barcode-svg", product.barcode, {
+                format: "CODE128",
+                width: size === '40x20' ? 1.0 : 1.6,
+                height: size === '40x20' ? 24 : 36,
+                displayValue: true,
+                fontSize: 9,
+                margin: 0
+            });
+        } catch (err) {
+            console.error("JsBarcode error:", err);
+        }
+    }
+}
+
+function updateLabelLayoutInfo() {
+    const labelPaperSelect = document.getElementById('label-paper-select');
+    const labelSizeSelect = document.getElementById('label-size-select');
+    const labelOrientation = document.getElementById('label-orientation');
+    
+    if (!labelPaperSelect || labelPaperSelect.value !== 'a4') return;
+    const size = labelSizeSelect.value;
+    const orientation = labelOrientation.value;
+    const layout = getA4Layout(size, orientation);
+    
+    const labelsPerPageEl = document.getElementById('labels-per-page');
+    const totalPagesCountEl = document.getElementById('total-pages-count');
+    if (labelsPerPageEl) labelsPerPageEl.textContent = layout.perPage;
+    if (totalPagesCountEl) {
+        const pages = Math.ceil(selectedProductsForLabel.size / layout.perPage);
+        totalPagesCountEl.textContent = pages;
+    }
+}
+
+function generateThermalPrintHtml(products, size) {
+    const [wMm, hMm] = size.split('x').map(Number);
+
+    let html = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+        <style>
+            @page {
+                size: ${wMm}mm ${hMm}mm;
+                margin: 0;
+            }
+            body {
+                margin: 0;
+                padding: 0;
+                font-family: 'Inter', sans-serif;
+                background: white;
+                color: black;
+                width: ${wMm}mm;
+                height: ${hMm}mm;
+            }
+            .label-page {
+                width: ${wMm}mm;
+                height: ${hMm}mm;
+                box-sizing: border-box;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                padding: 2mm;
+                page-break-after: always;
+                overflow: hidden;
+            }
+            .label-page:last-child {
+                page-break-after: avoid;
+            }
+            .title {
+                font-weight: 700;
+                text-align: center;
+                font-size: ${size === '40x20' ? '8pt' : '10pt'};
+                margin-bottom: 1mm;
+                line-height: 1.1;
+                max-width: 100%;
+                display: -webkit-box;
+                -webkit-line-clamp: 2;
+                -webkit-box-orient: vertical;
+                overflow: hidden;
+                word-break: break-word;
+            }
+            .price {
+                font-weight: 900;
+                font-size: ${size === '40x20' ? '14pt' : '18pt'};
+                margin-top: 1mm;
+            }
+            svg {
+                max-height: 45%;
+                max-width: 90%;
+            }
+        </style>
+    </head>
+    <body>
+    `;
+
+    products.forEach((p, idx) => {
+        html += `
+        <div class="label-page">
+            <div class="title">${p.name}</div>
+            <svg id="temp-thermal-bc-${idx}"></svg>
+            <div class="price">${p.price.toFixed(2)} ₺</div>
+        </div>
+        `;
+    });
+
+    html += `
+    <script>
+        const products = ${JSON.stringify(products)};
+        window.onload = () => {
+            products.forEach((p, idx) => {
+                try {
+                    JsBarcode("#temp-thermal-bc-" + idx, p.barcode, {
+                        format: "CODE128",
+                        width: ${size === '40x20' ? 1.1 : 2},
+                        height: ${size === '40x20' ? 25 : 35},
+                        displayValue: true,
+                        fontSize: 9,
+                        margin: 0
+                    });
+                } catch(e) {
+                    console.error("JsBarcode error:", e);
+                }
+            });
+        };
+    </script>
+    </body>
+    </html>
+    `;
+    
+    return html;
+}
+
+function generateA4PrintHtml(products, size, orientation) {
+    const layout = getA4Layout(size, orientation);
+    const [wMm, hMm] = size.split('x').map(Number);
+    const perPage = layout.cols * layout.rows;
+    const margin = 5; // 5mm margin
+    
+    const pageW = orientation === 'portrait' ? 210 : 297;
+    const pageH = orientation === 'portrait' ? 297 : 210;
+    
+    const printableW = pageW - 2 * margin;
+    const printableH = pageH - 2 * margin;
+
+    let html = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8">
+        <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+        <style>
+            @page {
+                size: A4 ${orientation};
+                margin: ${margin}mm;
+            }
+            body {
+                margin: 0;
+                padding: 0;
+                font-family: 'Inter', sans-serif;
+                background: white;
+                color: black;
+            }
+            .page {
+                width: ${printableW}mm;
+                height: ${printableH}mm;
+                box-sizing: border-box;
+                display: grid;
+                grid-template-columns: repeat(${layout.cols}, 1fr);
+                grid-template-rows: repeat(${layout.rows}, ${hMm}mm);
+                gap: 2mm;
+                page-break-after: always;
+                justify-content: center;
+                align-content: center;
+                overflow: hidden;
+            }
+            .page:last-child {
+                page-break-after: avoid;
+            }
+            .label-item {
+                width: 100%;
+                height: ${hMm}mm;
+                box-sizing: border-box;
+                border: 1px dashed #ddd;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                padding: 1.5mm;
+                overflow: hidden;
+            }
+            .title {
+                font-weight: 700;
+                text-align: center;
+                font-size: ${size === '40x20' ? '7pt' : '8.5pt'};
+                margin-bottom: 0.5mm;
+                line-height: 1.1;
+                max-width: 100%;
+                display: -webkit-box;
+                -webkit-line-clamp: 2;
+                -webkit-box-orient: vertical;
+                overflow: hidden;
+                word-break: break-word;
+            }
+            .price {
+                font-weight: 950;
+                font-size: ${size === '40x20' ? '12pt' : '15pt'};
+                margin-top: 0.5mm;
+            }
+            svg {
+                max-height: 42%;
+                max-width: 95%;
+            }
+        </style>
+    </head>
+    <body>
+    `;
+
+    let totalItems = products.length;
+    let pageCount = Math.ceil(totalItems / perPage);
+
+    for (let pageIdx = 0; pageIdx < pageCount; pageIdx++) {
+        html += `<div class="page">`;
+        for (let cellIdx = 0; cellIdx < perPage; cellIdx++) {
+            const productIdx = pageIdx * perPage + cellIdx;
+            if (productIdx < totalItems) {
+                const p = products[productIdx];
+                html += `
+                <div class="label-item">
+                    <div class="title">${p.name}</div>
+                    <svg id="temp-a4-bc-${productIdx}"></svg>
+                    <div class="price">${p.price.toFixed(2)} ₺</div>
+                </div>
+                `;
+            } else {
+                html += `<div class="label-item" style="border:none; opacity:0;"></div>`;
+            }
+        }
+        html += `</div>`;
+    }
+
+    html += `
+    <script>
+        const products = ${JSON.stringify(products)};
+        window.onload = () => {
+            products.forEach((p, idx) => {
+                try {
+                    JsBarcode("#temp-a4-bc-" + idx, p.barcode, {
+                        format: "CODE128",
+                        width: ${size === '40x20' ? 1.1 : 1.8},
+                        height: ${size === '40x20' ? 20 : 28},
+                        displayValue: true,
+                        fontSize: 8,
+                        margin: 0
+                    });
+                } catch(e) {
+                    console.error("JsBarcode error:", e);
+                }
+            });
+        };
+    </script>
+    </body>
+    </html>
+    `;
+    
+    return html;
+}
+
+// --- BACKUP & RESTORE UTILITIES ---
+window.runBackup = async (isManual = false) => {
+    try {
+        const sales = await ipcRenderer.invoke('get-sales') || [];
+        const backupData = {
+            db: {
+                products: dbProducts,
+                sales: sales
+            },
+            settings: {
+                businessName: localStorage.getItem('businessName') || 'Market POS',
+                userName: localStorage.getItem('userName') || 'Yusuf Bey',
+                kdvRate: localStorage.getItem('kdvRate') || '18',
+                autoPrint: localStorage.getItem('autoPrint') === 'true' || localStorage.getItem('autoPrint') === null,
+                backupInterval: localStorage.getItem('backupInterval') || '24'
+            },
+            quickGroups: JSON.parse(localStorage.getItem('quickGroups')) || { "Genel": [] },
+            quickItems: JSON.parse(localStorage.getItem('quickItems')) || [],
+            timestamp: Date.now()
+        };
+
+        const backupStr = JSON.stringify(backupData);
+        
+        // 1. Local Storage Snapshot History (Keep max 3)
+        let localBackups = [];
+        try {
+            localBackups = JSON.parse(localStorage.getItem('local_backups')) || [];
+        } catch (e) {
+            localBackups = [];
+        }
+        
+        const dateNow = new Date();
+        const dateStr = dateNow.toLocaleString('tr-TR');
+        
+        localBackups.unshift({
+            id: Date.now(),
+            date: dateStr,
+            type: 'local',
+            size: (backupStr.length / 1024).toFixed(2) + ' KB',
+            data: backupData
+        });
+        
+        if (localBackups.length > 3) {
+            localBackups.pop();
+        }
+        localStorage.setItem('local_backups', JSON.stringify(localBackups));
+        
+        // 2. Save Backup File
+        const backupPath = localStorage.getItem('backupPath') || '';
+        await ipcRenderer.invoke('save-backup-file', backupStr, backupPath);
+        
+        localStorage.setItem('lastBackupTime', Date.now().toString());
+        return true;
+    } catch (e) {
+        console.error('Backup write error:', e);
+        return false;
+    }
+};
+
+let autoBackupIntervalId = null;
+
+window.initAutoBackup = async () => {
+    if (autoBackupIntervalId) {
+        clearInterval(autoBackupIntervalId);
+    }
+
+    const checkAndRunBackup = async () => {
+        const interval = localStorage.getItem('backupInterval') || '24';
+        if (interval === 'none') return;
+        
+        const lastBackup = parseInt(localStorage.getItem('lastBackupTime')) || 0;
+        const now = Date.now();
+        const intervalMs = parseInt(interval) * 60 * 60 * 1000;
+        
+        if (now - lastBackup >= intervalMs) {
+            console.log('Otomatik yedekleme tetikleniyor...');
+            utils.showToast("Otomatik yedekleme arka planda alınıyor...", "info");
+            const success = await window.runBackup(false);
+            if (success) {
+                console.log('Otomatik yedekleme tamamlandı.');
+                utils.showToast("Otomatik yedekleme başarıyla tamamlandı.", "success");
+                if (document.getElementById('settings-view') && document.getElementById('settings-view').classList.contains('active')) {
+                    window.loadSettingsBackupsUI().catch(console.error);
+                }
+            } else {
+                utils.showToast("Otomatik yedekleme alınırken hata oluştu!", "error");
+            }
+        }
+    };
+
+    // İlk açılışta veya ayar değiştiğinde kontrol et
+    await checkAndRunBackup();
+
+    // Sonrasında her 10 dakikada bir kontrol et (sürekli çalışması için)
+    autoBackupIntervalId = setInterval(checkAndRunBackup, 10 * 60 * 1000);
+};
+
+window.getAllBackups = async () => {
+    let local = [];
+    try {
+        local = JSON.parse(localStorage.getItem('local_backups')) || [];
+    } catch (e) {
+        local = [];
+    }
+    const backupPath = localStorage.getItem('backupPath') || '';
+    const files = await ipcRenderer.invoke('get-backups-list', backupPath) || [];
+    return [...local, ...files];
+};
+
+window.createManualBackup = async () => {
+    utils.showToast("Yedek oluşturuluyor...", "info");
+    const success = await window.runBackup(true);
+    if (success) {
+        utils.showToast("Yedek başarıyla oluşturuldu!", "success");
+        window.loadSettingsBackupsUI().catch(console.error);
+    } else {
+        utils.showToast("Yedek oluşturulurken hata oluştu!", "error");
+    }
+};
+
+window.restoreFromBackupData = async (data) => {
+    try {
+        if (!data || typeof data !== 'object') {
+            throw new Error('Geçersiz yedek verisi.');
+        }
+        
+        let products = null;
+        let sales = null;
+        
+        // Extract database tables
+        if (data.products && data.sales) {
+            products = data.products;
+            sales = data.sales;
+        } else if (data.db && data.db.products && data.db.sales) {
+            products = data.db.products;
+            sales = data.db.sales;
+        } else if (data.dbData && data.dbData.products && data.dbData.sales) {
+            products = data.dbData.products;
+            sales = data.dbData.sales;
+        }
+        
+        if (!products || !sales) {
+            throw new Error('Yedek dosyası gerekli veritabanı tablolarını (ürünler ve satışlar) içermiyor.');
+        }
+        
+        // Restore database in main process
+        const success = await ipcRenderer.invoke('restore-db-data', { products, sales });
+        if (!success) {
+            throw new Error('Veritabanı geri yüklenirken hata oluştu.');
+        }
+        
+        // Restore renderer settings if present
+        if (data.settings) {
+            if (data.settings.businessName) localStorage.setItem('businessName', data.settings.businessName);
+            if (data.settings.userName) localStorage.setItem('userName', data.settings.userName);
+            if (data.settings.kdvRate) localStorage.setItem('kdvRate', data.settings.kdvRate);
+            if (data.settings.autoPrint !== undefined) localStorage.setItem('autoPrint', data.settings.autoPrint);
+            if (data.settings.backupInterval) localStorage.setItem('backupInterval', data.settings.backupInterval);
+        }
+        if (data.quickGroups) {
+            localStorage.setItem('quickGroups', JSON.stringify(data.quickGroups));
+        }
+        if (data.quickItems) {
+            localStorage.setItem('quickItems', JSON.stringify(data.quickItems));
+        }
+        
+        utils.showToast("Veriler başarıyla geri yüklendi! Uygulama yeniden başlatılıyor...", "success");
+        setTimeout(() => {
+            window.location.reload();
+        }, 2000);
+        
+        return true;
+    } catch (e) {
+        console.error("Restore error:", e);
+        alert("Geri yükleme hatası: " + e.message);
+        return false;
+    }
+};
+
+window.shareOrDownloadBackup = async (backupItem) => {
+    try {
+        let success = false;
+        if (backupItem.type === 'local') {
+            const backupStr = JSON.stringify(backupItem.data);
+            const dateStr = new Date(backupItem.id).toISOString().replace(/T/, '_').replace(/:/g, '-').split('.')[0];
+            const fileName = `market_data_backup_${dateStr}.json`;
+            success = await ipcRenderer.invoke('save-json-dialog', { data: backupStr, fileName });
+        } else {
+            success = await ipcRenderer.invoke('export-backup-file', { name: backupItem.name, path: backupItem.path });
+        }
+        if (success) {
+            utils.showToast("Yedek başarıyla dışa aktarıldı/indirildi.", "success");
+        }
+    } catch (e) {
+        console.error('Export error:', e);
+        utils.showToast('Yedek dışa aktarılamadı!', 'error');
+    }
+};
+
+window.restoreBackupItem = (backupItem) => {
+    utils.showCustomConfirm(
+        "Yedek Geri Yükleme",
+        "Bu yedeği geri yüklemek istediğinize emin misiniz? Mevcut tüm verileriniz silinecektir!",
+        async () => {
+            try {
+                if (backupItem.type === 'local') {
+                    await window.restoreFromBackupData(backupItem.data);
+                } else {
+                    const fs = require('fs');
+                    const fileContent = fs.readFileSync(backupItem.path, 'utf8');
+                    const data = JSON.parse(fileContent);
+                    await window.restoreFromBackupData(data);
+                }
+            } catch (e) {
+                console.error('Restore item error:', e);
+                utils.showToast('Geri yükleme hatası: ' + e.message, 'error');
+            }
+        }
+    );
+};
+
+window.deleteBackupItem = async (backupItem) => {
+    try {
+        if (backupItem.type === 'local') {
+            let localBackups = [];
+            try {
+                localBackups = JSON.parse(localStorage.getItem('local_backups')) || [];
+            } catch (e) {
+                localBackups = [];
+            }
+            localBackups = localBackups.filter(b => b.id !== backupItem.id);
+            localStorage.setItem('local_backups', JSON.stringify(localBackups));
+            utils.showToast('Hızlı yedek silindi.', 'success');
+            window.loadSettingsBackupsUI().catch(console.error);
+        } else {
+            const backupPath = localStorage.getItem('backupPath') || '';
+            const success = await ipcRenderer.invoke('delete-backup-file', backupItem.name, backupPath);
+            if (success) {
+                utils.showToast('Yedek dosyası silindi.', 'success');
+                window.loadSettingsBackupsUI().catch(console.error);
+            } else {
+                utils.showToast('Yedek dosyası silinemedi!', 'error');
+            }
+        }
+    } catch (e) {
+        console.error('Delete backup error:', e);
+        utils.showToast('Yedek silinemedi!', 'error');
+    }
+};
+
+window.loadSettingsBackupsUI = async () => {
+    const placeholder = document.getElementById('backupsListPlaceholder');
+    if (!placeholder) return;
+    
+    try {
+        placeholder.innerHTML = `<div style="text-align:center; padding:10px; color:var(--text-muted); font-size:12px;">Yedek listesi yükleniyor...</div>`;
+        const list = await window.getAllBackups();
+        
+        if (list.length === 0) {
+            placeholder.innerHTML = `<div style="text-align:center; padding:10px; color:var(--text-muted); font-size:12px;">Henüz kaydedilmiş yedek bulunamadı.</div>`;
+            return;
+        }
+        
+        let html = '<div style="display:flex; flex-direction:column; gap:8px; max-height:220px; overflow-y:auto; padding-right:4px;">';
+        list.forEach((item, index) => {
+            const isLocal = item.type === 'local';
+            const badgeBg = isLocal ? 'rgba(99, 102, 241, 0.15)' : 'rgba(16, 185, 129, 0.15)';
+            const badgeColor = isLocal ? 'var(--accent-color)' : 'var(--primary-color)';
+            const typeText = isLocal ? 'Hızlı Yedek' : 'Dosya Yedek';
+            
+            html += `
+                <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.05); padding:8px 12px; border-radius:8px; font-size:12px;">
+                    <div>
+                        <div style="font-weight:600; display:flex; align-items:center; gap:6px;">
+                            <span style="background:${badgeBg}; color:${badgeColor}; font-size:10px; padding:1px 5px; border-radius:4px; font-weight:700;">${typeText}</span>
+                            <span style="color:var(--text-main);">${item.date}</span>
+                        </div>
+                        <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">Boyut: ${item.size}</div>
+                    </div>
+                    <div style="display:flex; gap:6px;">
+                        <button type="button" class="btn btn-primary" style="padding:4px 8px; font-size:11px; background-color: var(--primary-color); border:none; border-radius:6px; color:white; display:flex; align-items:center; gap:4px; cursor:pointer;" onclick="window.restoreBackupItemAtIndex(${index})" title="Verileri bu yedeğe geri yükle">
+                            <span class="material-symbols-rounded" style="font-size:14px;">settings_backup_restore</span> Geri Yükle
+                        </button>
+                        <button type="button" class="btn btn-secondary" style="padding:6px; background:rgba(255,255,255,0.05); color:var(--text-main); border:1px solid var(--border-color); border-radius:6px; display:flex; align-items:center; cursor:pointer;" onclick="window.shareBackupItemAtIndex(${index})" title="Yedeği dışa aktar/kaydet">
+                            <span class="material-symbols-rounded" style="font-size:14px;">download</span>
+                        </button>
+                        <button type="button" class="btn" style="padding:6px; background:rgba(239,68,68,0.1); color:var(--danger); border:1px solid var(--danger); border-radius:6px; display:flex; align-items:center; cursor:pointer;" onclick="window.deleteBackupItemAtIndex(${index})" title="Yedeği sil">
+                            <span class="material-symbols-rounded" style="font-size:14px;">delete</span>
+                        </button>
+                    </div>
+                </div>
+            `;
+        });
+        html += '</div>';
+        placeholder.innerHTML = html;
+        
+        window.restoreBackupItemAtIndex = (idx) => window.restoreBackupItem(list[idx]);
+        window.shareBackupItemAtIndex = (idx) => window.shareOrDownloadBackup(list[idx]);
+        window.deleteBackupItemAtIndex = (idx) => window.deleteBackupItem(list[idx]);
+    } catch (e) {
+        console.error('Error loading backups UI:', e);
+        placeholder.innerHTML = `<div style="text-align:center; padding:10px; color:var(--danger); font-size:12px;">Yedekler listelenirken hata oluştu!</div>`;
+    }
+};
+
+// 8. IPC EVENT LISTENERS (Mobile Sync etc.)
+ipcRenderer.on('sync-server-info', (event, { addresses, port }) => {
+    const el = document.getElementById('sync-server-address');
+    if (el) {
+        if (addresses && addresses.length > 0) {
+            el.textContent = addresses.map(ip => `${ip}:${port}`).join(' / ');
+        } else {
+            el.textContent = "Bağlantı Yok (Yerel Ağ)";
+        }
+    }
+});
+
+ipcRenderer.on('refresh-data', () => {
+    console.log("Main process requested data refresh.");
+    reloadData().catch(console.error);
+});
+
+// Güncelleme Olay Dinleyicileri (IPC)
+ipcRenderer.on('update-status', (event, data) => {
+    const statusText = document.getElementById('update-status-text');
+    const btnCheck = document.getElementById('btn-check-updates');
+    const btnInstall = document.getElementById('btn-install-update');
+    const progressContainer = document.getElementById('update-progress-container');
+    
+    if (statusText) statusText.textContent = data.message;
+    
+    if (data.status === 'checking') {
+        if (btnCheck) {
+            btnCheck.disabled = true;
+            btnCheck.innerHTML = `<span class="material-symbols-rounded" style="font-size:16px; animation: spin 1s linear infinite;">sync</span> Denetleniyor...`;
+        }
+    } else if (data.status === 'available') {
+        if (btnCheck) btnCheck.style.display = 'none';
+        if (btnInstall) btnInstall.style.display = 'none';
+        if (progressContainer) progressContainer.style.display = 'block';
+    } else if (data.status === 'not-available' || data.status === 'error') {
+        if (btnCheck) {
+            btnCheck.disabled = false;
+            btnCheck.style.display = 'flex';
+            btnCheck.innerHTML = `<span class="material-symbols-rounded" style="font-size:16px;">sync</span> Güncellemeleri Denetle`;
+        }
+        if (btnInstall) btnInstall.style.display = 'none';
+        if (progressContainer) progressContainer.style.display = 'none';
+        
+        if (data.status === 'error') {
+            utils.showToast(data.message, "danger");
+        } else if (data.status === 'not-available') {
+            utils.showToast("Yazılımınız güncel durumdadır.", "success");
+        }
+    } else if (data.status === 'downloaded') {
+        if (btnCheck) btnCheck.style.display = 'none';
+        if (btnInstall) btnInstall.style.display = 'flex';
+        if (progressContainer) progressContainer.style.display = 'none';
+        utils.showToast("Güncelleme indirildi! Kuruluma geçmek için 'Yeniden Başlat ve Kur' butonuna basın.", "success");
+    }
+});
+
+ipcRenderer.on('update-progress', (event, data) => {
+    const progressBar = document.getElementById('update-progress-bar');
+    const progressPercent = document.getElementById('update-progress-percent');
+    const progressSpeed = document.getElementById('update-progress-speed');
+    const progressContainer = document.getElementById('update-progress-container');
+    
+    if (progressContainer) progressContainer.style.display = 'block';
+    if (progressBar) progressBar.style.width = `${data.percent}%`;
+    if (progressPercent) progressPercent.textContent = `${data.percent}%`;
+    if (progressSpeed) progressSpeed.textContent = `Hız: ${data.speed} | Transfer: ${data.transferred} / ${data.total}`;
+});
+
+// --- DOKUNMATİK KASA (POS) ÖZELLİKLERİ ---
+function setupTouchPosFeatures() {
+    setupTouchNumpad();
+    setupTouchCategories();
+    setupTouchRefundMode();
+    setupTouchSuspension();
+}
+
+function updateBarcodeMultiplierUI() {
+    const badge = document.getElementById('barcode-multiplier-badge');
+    if (!badge) return;
+    if (touchQuantityMultiplier > 1) {
+        badge.textContent = `${touchQuantityMultiplier}x`;
+        badge.style.display = 'block';
+    } else {
+        badge.style.display = 'none';
+    }
+}
+
+function updateNumpadQtyButton() {
+    const qtyBtn = document.getElementById('numpad-qty-btn');
+    updateBarcodeMultiplierUI();
+    if (!qtyBtn) return;
+    if (numpadBuffer) {
+        qtyBtn.textContent = `Adet (${numpadBuffer}x)`;
+    } else if (touchQuantityMultiplier > 1) {
+        qtyBtn.textContent = `Çarpan: ${touchQuantityMultiplier}x`;
+    } else {
+        qtyBtn.textContent = "Adet (x)";
+    }
+}
+
+function setupTouchNumpad() {
+    const numButtons = document.querySelectorAll('.touch-numpad .numpad-btn');
+    numButtons.forEach(btn => {
+        btn.onclick = (e) => {
+            e.preventDefault();
+            const val = btn.getAttribute('data-val');
+            
+            // Alınan Nakit girdisine odaklanılmış mı?
+            const cashInput = document.getElementById('cash-received');
+            const isCashFocused = document.activeElement === cashInput;
+            
+            if (val === 'C') {
+                if (isCashFocused) {
+                    cashInput.value = "";
+                    cashInput.dispatchEvent(new Event('input'));
+                } else {
+                    numpadBuffer = "";
+                    touchQuantityMultiplier = 1;
+                    updateNumpadQtyButton();
+                    utils.showToast("Çarpan sıfırlandı.");
+                }
+                return;
+            }
+            
+            if (val === 'x') {
+                if (isCashFocused) return;
+                if (numpadBuffer) {
+                    touchQuantityMultiplier = parseFloat(numpadBuffer.replace(',', '.')) || 1;
+                    numpadBuffer = "";
+                    updateNumpadQtyButton();
+                    utils.showToast(`Miktar çarpanı x${touchQuantityMultiplier} olarak ayarlandı.`);
+                } else {
+                    utils.showToast("Lütfen önce bir sayı girin (Örn: 5 + Adet).", "warning");
+                }
+                return;
+            }
+            
+            // Sayılar ve Virgül
+            if (isCashFocused) {
+                let curVal = cashInput.value;
+                if (val === ',' || val === '.') {
+                    if (!curVal.includes('.')) cashInput.value += '.';
+                } else {
+                    cashInput.value += val;
+                }
+                cashInput.dispatchEvent(new Event('input'));
+            } else {
+                if (val === ',' || val === '.') {
+                    if (!numpadBuffer.includes(',')) numpadBuffer += ',';
+                } else {
+                    numpadBuffer += val;
+                }
+                updateNumpadQtyButton();
+            }
+        };
+    });
+}
+
+let activeTouchCategory = "Genel";
+function setupTouchCategories() {
+    const categoriesWrapper = document.getElementById('touch-categories-tabs');
+    if (!categoriesWrapper) return;
+    
+    const groups = Object.keys(quickGroups);
+    const sortedGroups = ["Genel", ...groups.filter(g => g !== "Genel")];
+    
+    if (activeTouchCategory === "all" || !sortedGroups.includes(activeTouchCategory)) {
+        activeTouchCategory = "Genel";
+    }
+    
+    let tabsHtml = "";
+    sortedGroups.forEach(g => {
+        const isActive = activeTouchCategory === g;
+        tabsHtml += `<button class="category-tab-btn${isActive ? ' active' : ''}" data-cat="${g}">${g.toUpperCase()}</button>`;
+    });
+    categoriesWrapper.innerHTML = tabsHtml;
+    
+    const tabs = categoriesWrapper.querySelectorAll('.category-tab-btn');
+    tabs.forEach(tab => {
+        tab.onclick = () => {
+            tabs.forEach(t => t.classList.remove('active'));
+            tab.classList.add('active');
+            activeTouchCategory = tab.getAttribute('data-cat');
+            renderQuickButtonsFiltered();
+        };
+    });
+}
+
+function renderQuickButtonsFiltered() {
+    const grid = document.getElementById('quick-items-grid');
+    if (!grid) return;
+    
+    const activeGroup = activeTouchCategory || "Genel";
+    const groupItems = quickGroups[activeGroup] || [];
+    const validItems = groupItems.filter(item => item && item.barcode);
+    
+    if (validItems.length > 0) {
+        uiManager.renderQuickButtons(validItems, dbProducts, 'quick-items-grid');
+    } else {
+        grid.innerHTML = '<div style="padding:20px; color:var(--text-muted); font-size:12px;">Bu grupta hızlı ürün bulunmuyor.</div>';
+    }
+}
+
+function setupTouchRefundMode() {
+    const refundBtn = document.getElementById('refund-mode-btn');
+    const refundIndicator = document.getElementById('refund-indicator');
+    const cartCard = document.querySelector('.cart-card');
+    
+    if (!refundBtn) return;
+    
+    refundBtn.onclick = (e) => {
+        e.preventDefault();
+        isRefundMode = !isRefundMode;
+        
+        if (isRefundMode) {
+            refundBtn.textContent = "İade Modu (AKTİF)";
+            refundBtn.style.background = "var(--danger)";
+            refundBtn.style.color = "white";
+            if (refundIndicator) refundIndicator.style.display = "flex";
+            if (cartCard) cartCard.classList.add('refund-active-border');
+            utils.showToast("İade Modu Etkin. Sepete eklenecek ürünler iade yazılacaktır.", "warning");
+        } else {
+            refundBtn.textContent = "İade Modu (Pasif)";
+            refundBtn.style.background = "rgba(239, 68, 68, 0.1)";
+            refundBtn.style.color = "var(--danger)";
+            if (refundIndicator) refundIndicator.style.display = "none";
+            if (cartCard) cartCard.classList.remove('refund-active-border');
+            utils.showToast("İade Modu Kapatıldı. Satış moduna dönüldü.");
+        }
+    };
+}
+
+function setupTouchSuspension() {
+    const suspendBtn = document.getElementById('suspend-cart-btn');
+    const viewSuspendedBtn = document.getElementById('view-suspended-btn');
+    
+    if (suspendBtn) {
+        suspendBtn.onclick = (e) => {
+            e.preventDefault();
+            const cartList = cartManager.getCart();
+            if (cartList.length === 0) {
+                utils.showToast("Sepet boş, beklemeye alınacak ürün yok.", "warning");
+                return;
+            }
+            
+            const cartCopy = JSON.parse(JSON.stringify(cartList));
+            const total = cartManager.calculateTotals(currentKdvRate).total;
+            
+            suspendedCarts.push({
+                timestamp: new Date().getTime(),
+                items: cartCopy,
+                total: total
+            });
+            localStorage.setItem('suspendedCarts', JSON.stringify(suspendedCarts));
+            
+            cartManager.clearCart();
+            renderCart();
+            utils.showToast("Sepet beklemeye alındı.", "success");
+            updateSuspendedBadge();
+        };
+    }
+    
+    if (viewSuspendedBtn) {
+        viewSuspendedBtn.onclick = (e) => {
+            e.preventDefault();
+            renderSuspendedCarts();
+            document.getElementById('suspended-carts-modal').classList.add('active');
+        };
+    }
+}
+
+function renderSuspendedCarts() {
+    const listContainer = document.getElementById('suspended-carts-list');
+    if (!listContainer) return;
+    
+    if (suspendedCarts.length === 0) {
+        listContainer.innerHTML = `<div style="text-align:center; padding:15px; color:var(--text-muted); font-size:12px;">Bekleyen fiş bulunmuyor.</div>`;
+        return;
+    }
+    
+    listContainer.innerHTML = suspendedCarts.map((item, index) => {
+        const timeStr = new Date(item.timestamp).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+        const itemsSummary = item.items.slice(0, 3).map(i => i.name).join(', ') + (item.items.length > 3 ? '...' : '');
+        return `
+            <div class="suspended-cart-row">
+                <div style="flex: 1; text-align: left;">
+                    <div style="font-weight: 700; color: var(--text-main); font-size: 13px;">Fiş #${index + 1} (${timeStr})</div>
+                    <div style="font-size: 11px; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; overflow: hidden; max-width: 250px;">${itemsSummary}</div>
+                </div>
+                <div style="font-weight: 800; color: var(--primary-color); font-size: 15px; margin-right: 12px; align-self: center;">${item.total.toFixed(2)} ₺</div>
+                <div style="display: flex; gap: 4px; align-items: center;">
+                    <button class="btn btn-primary" onclick="window.resumeCart(${index})" style="padding: 4px 8px; font-size: 12px; height: 28px; border-radius: 6px;">Geri Yükle</button>
+                    <button class="btn" onclick="window.deleteSuspendedCart(${index})" style="padding: 0; height: 28px; width: 28px; background: rgba(239,68,68,0.1); color: var(--danger); border: 1px solid var(--danger); border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer;"><span class="material-symbols-rounded" style="font-size:16px;">delete</span></button>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+window.resumeCart = (index) => {
+    const suspended = suspendedCarts[index];
+    if (!suspended) return;
+    
+    const cartList = cartManager.getCart();
+    if (cartList.length > 0) {
+        utils.showToast("Lütfen sepeti geri yüklemeden önce mevcut sepeti boşaltın veya beklemeye alın.", "warning");
+        return;
+    }
+    
+    suspended.items.forEach(item => {
+        const p = dbProducts.find(x => x.barcode === item.barcode);
+        if (p) {
+            cartManager.addToCart(p, item.quantity);
+        } else {
+            cartManager.addToCart({
+                barcode: item.barcode,
+                name: item.name,
+                price: item.price,
+                unit: item.unit,
+                kdv: item.kdv
+            }, item.quantity);
+        }
+    });
+    
+    suspendedCarts.splice(index, 1);
+    localStorage.setItem('suspendedCarts', JSON.stringify(suspendedCarts));
+    document.getElementById('suspended-carts-modal').classList.remove('active');
+    renderCart();
+    utils.showToast("Satış fişi başarıyla geri yüklendi.", "success");
+    updateSuspendedBadge();
+};
+
+window.deleteSuspendedCart = (index) => {
+    suspendedCarts.splice(index, 1);
+    localStorage.setItem('suspendedCarts', JSON.stringify(suspendedCarts));
+    renderSuspendedCarts();
+    utils.showToast("Bekleyen satış fişi silindi.");
+    updateSuspendedBadge();
+};
+
+// --- BEKLEYENLER BADGE ---
+function updateSuspendedBadge() {
+    const badge = document.getElementById('suspended-badge');
+    if (!badge) return;
+    const count = suspendedCarts.length;
+    if (count > 0) {
+        badge.textContent = count;
+        badge.style.display = 'inline-block';
+    } else {
+        badge.style.display = 'none';
+    }
+}
+
+// --- KASİYER YÖNETİMİ ---
+function loadCashiers() {
+    try {
+        cashiers = JSON.parse(localStorage.getItem('cashiers')) || [];
+    } catch (e) {
+        cashiers = [];
+    }
+    
+    // Geriye dönük uyumluluk (Migration) - Rol ve Yetki ataması
+    let migrated = false;
+    cashiers.forEach((c, idx) => {
+        if (!c.role) {
+            c.role = idx === 0 ? 'admin' : 'cashier';
+            migrated = true;
+        }
+        if (!c.permissions) {
+            if (c.role === 'admin') {
+                c.permissions = [
+                    'settings-group-general',
+                    'settings-group-quick-products',
+                    'settings-group-scale',
+                    'settings-group-pos',
+                    'settings-group-touch',
+                    'settings-group-cashier',
+                    'settings-group-backup',
+                    'inventory-view',
+                    'reports-view',
+                    'customers-view',
+                    'invoices-view'
+                ];
+            } else {
+                c.permissions = [];
+            }
+            migrated = true;
+        } else {
+            // Admin rolündeki mevcut kasiyerlerin yeni yetkileri aldığından emin olalım
+            if (c.role === 'admin') {
+                const newPerms = ['inventory-view', 'reports-view', 'customers-view', 'invoices-view'];
+                let added = false;
+                newPerms.forEach(p => {
+                    if (!c.permissions.includes(p)) {
+                        c.permissions.push(p);
+                        added = true;
+                    }
+                });
+                if (added) migrated = true;
+            }
+        }
+    });
+    if (migrated) {
+        localStorage.setItem('cashiers', JSON.stringify(cashiers));
+    }
+    
+    activeCashierName = localStorage.getItem('activeCashier') || '';
+    if (!activeCashierName && cashiers.length > 0) {
+        activeCashierName = cashiers[0].name;
+        localStorage.setItem('activeCashier', activeCashierName);
+    }
+    updateActiveCashierUI();
+    renderCashiersList();
+    applyCashierPermissionsUI();
+}
+
+function saveCashiers() {
+    localStorage.setItem('cashiers', JSON.stringify(cashiers));
+    ipcRenderer.send('settings-updated'); // Diğer pencerelere bildir
+}
+
+function getActiveCashier() {
+    return cashiers.find(c => c.name === activeCashierName);
+}
+
+function isActiveCashierAdmin() {
+    if (cashiers.length === 0) return true; // Hiç kasiyer yoksa yönetici gibi davran (ilk kasiyer eklenebilsin)
+    const active = getActiveCashier();
+    return active && active.role === 'admin';
+}
+
+function hasSettingsPermission(groupId) {
+    if (cashiers.length === 0) return true;
+    const active = getActiveCashier();
+    if (!active) return false;
+    if (active.role === 'admin') return true;
+    return active.permissions && active.permissions.includes(groupId);
+}
+
+function hasAnySettingsPermission() {
+    if (cashiers.length === 0) return true;
+    const active = getActiveCashier();
+    if (!active) return false;
+    if (active.role === 'admin') return true;
+    return active.permissions && active.permissions.length > 0;
+}
+
+function applyCashierPermissionsUI() {
+    const activeView = document.querySelector('.view-container.active');
+    
+    // Check settings menu cards access
+    const cards = document.querySelectorAll('.settings-menu-card');
+    cards.forEach(card => {
+        const target = card.getAttribute('data-target');
+        const hasPerm = hasSettingsPermission(target);
+        
+        card.style.pointerEvents = 'auto'; // Clickable to trigger toast
+        if (hasPerm) {
+            card.classList.remove('disabled');
+            card.style.opacity = '1';
+            const lockIcon = card.querySelector('.perm-lock-icon');
+            if (lockIcon) lockIcon.remove();
+        } else {
+            card.classList.add('disabled');
+            card.style.opacity = '0.4';
+            if (!card.querySelector('.perm-lock-icon')) {
+                const header = card.querySelector('div[style*="align-items: center"]');
+                if (header) {
+                    header.insertAdjacentHTML('beforeend', `
+                        <span class="perm-lock-icon material-symbols-rounded" style="font-size: 16px; color: var(--danger); margin-left: auto;" title="Yetkiniz Yok">lock</span>
+                    `);
+                }
+            }
+        }
+    });
+
+    // Check sidebar navigation access
+    const navButtons = document.querySelectorAll('#sidebar-nav .nav-btn');
+    navButtons.forEach(btn => {
+        const target = btn.getAttribute('data-target');
+        let hasPerm = true;
+        if (target === 'inventory-view' || target === 'reports-view' || target === 'customers-view' || target === 'invoices-view') {
+            hasPerm = isActiveCashierAdmin() || hasSettingsPermission(target);
+        } else if (target === 'settings-view') {
+            hasPerm = isActiveCashierAdmin() || hasAnySettingsPermission();
+        }
+        
+        if (hasPerm) {
+            btn.classList.remove('disabled');
+            btn.style.opacity = '1';
+        } else {
+            btn.classList.add('disabled');
+            btn.style.opacity = '0.4';
+        }
+    });
+
+    // Check if user is currently inside a sub-group they don't have permission for
+    const subGroups = [
+        'settings-group-general',
+        'settings-group-quick-products',
+        'settings-group-scale',
+        'settings-group-pos',
+        'settings-group-touch',
+        'settings-group-cashier',
+        'settings-group-backup'
+    ];
+    let activeSubGroup = null;
+    subGroups.forEach(gId => {
+        const el = document.getElementById(gId);
+        if (el && el.style.display !== 'none') {
+            activeSubGroup = gId;
+        }
+    });
+    if (activeSubGroup && !hasSettingsPermission(activeSubGroup)) {
+        utils.showToast("Bu bölüme erişim yetkiniz bulunmamaktadır.", "warning");
+        showSettingsSubGroup(null);
+    }
+
+    if (activeView) {
+        const activeId = activeView.id;
+        let isRestricted = false;
+        
+        if (activeId === 'inventory-view' || activeId === 'reports-view' || activeId === 'customers-view' || activeId === 'invoices-view') {
+            isRestricted = !isActiveCashierAdmin() && !hasSettingsPermission(activeId);
+        } else if (activeId === 'settings-view') {
+            isRestricted = !isActiveCashierAdmin() && !hasAnySettingsPermission();
+        }
+        
+        if (isRestricted) {
+            utils.showToast("Bu bölüme erişim yetkiniz bulunmamaktadır. Satış ekranına yönlendiriliyorsunuz.", "warning");
+            showView('sales-view');
+            document.querySelectorAll('.nav-btn').forEach(b => {
+                b.classList.toggle('active', b.getAttribute('data-target') === 'sales-view');
+            });
+        }
+    }
+}
+
+function updateActiveCashierUI() {
+    const headerName = document.getElementById('active-cashier-name');
+    const sidebarName = document.getElementById('sidebar-user-name');
+    const pinCurrentEl = document.getElementById('pin-current-cashier');
+    
+    const displayName = activeCashierName || 'Kasiyer';
+    if (headerName) headerName.textContent = displayName;
+    if (sidebarName) {
+        sidebarName.textContent = activeCashierName || localStorage.getItem('userName') || 'Kasiyer';
+    }
+    if (pinCurrentEl) {
+        pinCurrentEl.textContent = `Aktif: ${activeCashierName || '—'}`;
+    }
+}
+
+function renderCashiersList() {
+    const container = document.getElementById('cashiers-list-container');
+    const addBtn = document.getElementById('add-cashier-btn');
+    if (!container) return;
+    
+    const isAdmin = isActiveCashierAdmin();
+    
+    // Yeni kasiyer ekleme butonunu yönetici durumuna göre göster/gizle
+    if (addBtn) {
+        addBtn.style.display = (cashiers.length === 0 || isAdmin) ? 'flex' : 'none';
+    }
+    
+    if (cashiers.length === 0) {
+        container.innerHTML = `<div id="cashiers-empty-msg" style="text-align:center; padding:15px; color:var(--text-muted); font-size:12px;">Henüz kasiyer eklenmemiş.</div>`;
+        return;
+    }
+    
+    container.innerHTML = cashiers.map((c, index) => {
+        const isActive = c.name === activeCashierName;
+        const roleLabel = c.role === 'admin' ? 'Yönetici' : 'Kasiyer';
+        
+        let actionButtons = '';
+        
+        // Şifre değiştirme butonu sadece aktif kasiyerin kendisinde gösterilir
+        if (isActive) {
+            actionButtons += `
+                <button type="button" class="btn" onclick="window.openPinChangeModal()" style="padding:3px 8px; font-size:10px; height:24px; border-radius:6px; background-color:rgba(99,102,241,0.1); border:1px solid var(--accent-color); color:var(--accent-color); cursor:pointer; display:flex; align-items:center; gap:2px;">
+                    <span class="material-symbols-rounded" style="font-size:12px;">lock_reset</span>Şifre Değiştir
+                </button>
+            `;
+        }
+        
+        // Geçiş butonu aktif olmayan kasiyerlerde gösterilir
+        if (!isActive) {
+            actionButtons += `
+                <button type="button" class="btn btn-primary" onclick="window.switchToCashier(${index})" style="padding:3px 8px; font-size:10px; height:24px; border-radius:6px; background-color:var(--primary-color); border:none; color:white; cursor:pointer; display:flex; align-items:center; gap:2px;">
+                    <span class="material-symbols-rounded" style="font-size:12px;">swap_horiz</span>Geç
+                </button>
+            `;
+        }
+        
+        // Düzenleme butonu: Yönetici veya kendisi ise ismi düzenleyebilir
+        if (isAdmin || isActive) {
+            actionButtons += `
+                <button type="button" class="btn" onclick="window.editCashierName(${index})" style="padding:0; height:24px; width:24px; background:rgba(99,102,241,0.1); color:var(--accent-color); border:1px solid var(--accent-color); border-radius:6px; display:flex; align-items:center; justify-content:center; cursor:pointer;" title="İsim Düzenle">
+                    <span class="material-symbols-rounded" style="font-size:14px;">edit</span>
+                </button>
+            `;
+        }
+
+        // Silme butonu sadece yöneticiye gösterilir ve yönetici kendisini silemez
+        if (isAdmin && !isActive) {
+            actionButtons += `
+                <button type="button" class="btn" onclick="window.deleteCashier(${index})" style="padding:0; height:24px; width:24px; background:rgba(239,68,68,0.1); color:var(--danger); border:1px solid var(--danger); border-radius:6px; display:flex; align-items:center; justify-content:center; cursor:pointer;">
+                    <span class="material-symbols-rounded" style="font-size:14px;">delete</span>
+                </button>
+            `;
+        }
+        
+        return `
+            <div class="cashier-row ${isActive ? 'active-cashier' : ''}">
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <div style="width:28px; height:28px; background:${isActive ? 'var(--primary-color)' : 'var(--surface-light)'}; color:${isActive ? 'white' : 'var(--text-muted)'}; border-radius:50%; display:flex; align-items:center; justify-content:center;">
+                        <span class="material-symbols-rounded" style="font-size:16px;">person</span>
+                    </div>
+                    <div>
+                        <div style="font-weight:700; color:var(--text-main); display:flex; align-items:center; gap:4px;">
+                            ${c.name}
+                            <span style="font-size:9px; background:${c.role === 'admin' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(255,255,255,0.05)'}; color:${c.role === 'admin' ? '#f59e0b' : 'var(--text-muted)'}; padding:1px 4px; border-radius:4px; font-weight:600;">${roleLabel}</span>
+                            ${isActive ? '<span class="cashier-active-badge">AKTİF</span>' : ''}
+                        </div>
+                        <div style="font-size:10px; color:var(--text-muted);">PIN: ****</div>
+                    </div>
+                </div>
+                <div style="display:flex; gap:4px; align-items:center;">
+                    ${actionButtons}
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+function setupCashierManagement() {
+    const addBtn = document.getElementById('add-cashier-btn');
+    const cancelBtn = document.getElementById('cancel-new-cashier-btn');
+    const saveBtn = document.getElementById('save-new-cashier-btn');
+    const form = document.getElementById('new-cashier-form');
+    
+    if (addBtn) {
+        addBtn.onclick = () => {
+            if (form) form.style.display = 'block';
+            const nameInput = document.getElementById('new-cashier-name');
+            if (nameInput) { nameInput.value = ''; nameInput.focus(); }
+            const pinInput = document.getElementById('new-cashier-pin');
+            if (pinInput) pinInput.value = '';
+            
+            const roleSelect = document.getElementById('new-cashier-role');
+            if (roleSelect) {
+                roleSelect.value = cashiers.length === 0 ? 'admin' : 'cashier';
+            }
+            const pContainer = document.getElementById('new-cashier-permissions-container');
+            if (pContainer) {
+                pContainer.style.display = cashiers.length === 0 ? 'none' : 'block';
+            }
+            const checkboxes = document.querySelectorAll('.new-cashier-permission-cb');
+            checkboxes.forEach(cb => cb.checked = true);
+        };
+    }
+    
+    const newRoleSelect = document.getElementById('new-cashier-role');
+    if (newRoleSelect) {
+        newRoleSelect.onchange = (e) => {
+            const pContainer = document.getElementById('new-cashier-permissions-container');
+            if (pContainer) {
+                pContainer.style.display = e.target.value === 'admin' ? 'none' : 'block';
+            }
+        };
+    }
+    
+    if (cancelBtn) {
+        cancelBtn.onclick = () => {
+            if (form) form.style.display = 'none';
+        };
+    }
+    
+    if (saveBtn) {
+        saveBtn.onclick = () => {
+            if (!isActiveCashierAdmin() && cashiers.length > 0) {
+                utils.showToast("Bu işlem için yönetici yetkisi gerekiyor.", "warning");
+                return;
+            }
+            const nameInput = document.getElementById('new-cashier-name');
+            const pinInput = document.getElementById('new-cashier-pin');
+            const name = nameInput?.value.trim();
+            const pin = pinInput?.value.trim();
+            
+            if (!name) {
+                utils.showToast("Kasiyer adı boş olamaz.", "warning");
+                return;
+            }
+            if (!pin || pin.length !== 4 || !/^\d{4}$/.test(pin)) {
+                utils.showToast("Şifre 4 haneli bir sayı olmalıdır.", "warning");
+                return;
+            }
+            if (cashiers.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+                utils.showToast("Bu isimde bir kasiyer zaten var.", "warning");
+                return;
+            }
+            if (cashiers.some(c => c.pin === pin)) {
+                utils.showToast("Bu PIN başka bir kasiyer tarafından kullanılıyor.", "warning");
+                return;
+            }
+            
+            const roleSelect = document.getElementById('new-cashier-role');
+            const role = cashiers.length === 0 ? 'admin' : (roleSelect ? roleSelect.value : 'cashier');
+            
+            const permissions = [];
+            if (role === 'admin') {
+                permissions.push(
+                    'settings-group-general',
+                    'settings-group-quick-products',
+                    'settings-group-scale',
+                    'settings-group-pos',
+                    'settings-group-touch',
+                    'settings-group-cashier',
+                    'settings-group-backup',
+                    'inventory-view',
+                    'reports-view',
+                    'customers-view',
+                    'invoices-view'
+                );
+            } else {
+                const checkboxes = document.querySelectorAll('.new-cashier-permission-cb');
+                checkboxes.forEach(cb => {
+                    if (cb.checked) permissions.push(cb.value);
+                });
+            }
+            
+            cashiers.push({ name, pin, role, permissions });
+            saveCashiers();
+            
+            // İlk kasiyer ekleniyorsa otomatik aktif yap
+            if (cashiers.length === 1) {
+                activeCashierName = name;
+                localStorage.setItem('activeCashier', name);
+                updateActiveCashierUI();
+            }
+            
+            renderCashiersList();
+            if (form) form.style.display = 'none';
+            utils.showToast(`Kasiyer "${name}" eklendi.`, "success");
+        };
+    }
+    
+    // --- KASİYER DÜZENLEME MODAL DİNLEYİCİLERİ ---
+    const cashierEditCancel = document.getElementById('cashier-edit-cancel');
+    const cashierEditSave = document.getElementById('cashier-edit-save');
+    const cashierEditModal = document.getElementById('cashier-edit-modal');
+    
+    if (cashierEditCancel && cashierEditModal) {
+        cashierEditCancel.onclick = () => {
+            cashierEditModal.classList.remove('active');
+        };
+    }
+
+    const editRoleSelect = document.getElementById('edit-cashier-role-select');
+    if (editRoleSelect) {
+        editRoleSelect.onchange = (e) => {
+            const pContainer = document.getElementById('edit-cashier-permissions-container');
+            if (pContainer) {
+                pContainer.style.display = e.target.value === 'admin' ? 'none' : 'block';
+            }
+        };
+    }
+    
+    if (cashierEditSave && cashierEditModal) {
+        cashierEditSave.onclick = () => {
+            const input = document.getElementById('edit-cashier-name-input');
+            const newName = input?.value.trim();
+            if (!newName) {
+                utils.showToast("Kasiyer ismi boş olamaz.", "warning");
+                return;
+            }
+            if (editingCashierIndex === null) return;
+            
+            const oldName = cashiers[editingCashierIndex].name;
+            if (oldName.toLowerCase() !== newName.toLowerCase()) {
+                if (cashiers.some(c => c.name.toLowerCase() === newName.toLowerCase())) {
+                    utils.showToast("Bu isimde başka bir kasiyer zaten var.", "warning");
+                    return;
+                }
+            }
+            
+            cashiers[editingCashierIndex].name = newName;
+
+            // Update role and permissions if the active cashier is admin
+            if (isActiveCashierAdmin()) {
+                const newRole = editRoleSelect ? editRoleSelect.value : 'cashier';
+                cashiers[editingCashierIndex].role = newRole;
+                
+                const permissions = [];
+                if (newRole === 'admin') {
+                    permissions.push(
+                        'settings-group-general',
+                        'settings-group-quick-products',
+                        'settings-group-scale',
+                        'settings-group-pos',
+                        'settings-group-touch',
+                        'settings-group-cashier',
+                        'settings-group-backup',
+                        'inventory-view',
+                        'reports-view',
+                        'customers-view',
+                        'invoices-view'
+                    );
+                } else {
+                    const checkboxes = document.querySelectorAll('.edit-cashier-permission-cb');
+                    checkboxes.forEach(cb => {
+                        if (cb.checked) permissions.push(cb.value);
+                    });
+                }
+                cashiers[editingCashierIndex].permissions = permissions;
+            }
+            
+            // Eğer aktif kasiyer ismi değiştirildiyse aktif kasiyer ismini de güncelle
+            if (activeCashierName === oldName) {
+                activeCashierName = newName;
+                localStorage.setItem('activeCashier', newName);
+                updateActiveCashierUI();
+            }
+            
+            saveCashiers();
+            renderCashiersList();
+            applyCashierPermissionsUI(); // Apply immediately
+            cashierEditModal.classList.remove('active');
+            utils.showToast("Kasiyer bilgileri güncellendi.", "success");
+        };
+    }
+
+    // Kasiyer listesini göster
+    renderCashiersList();
+    
+    // Header kasiyer butonu
+    const headerBtn = document.getElementById('cashier-switch-header-btn');
+    if (headerBtn) {
+        headerBtn.onclick = () => {
+            if (cashiers.length === 0) {
+                utils.showToast("Henüz kasiyer eklenmemiş. Ayarlar > Kasiyer Yönetimi bölümünden ekleyin.", "warning");
+                return;
+            }
+            openCashierSwitchModal();
+        };
+    }
+}
+
+window.switchToCashier = (index) => {
+    const cashier = cashiers[index];
+    if (!cashier) return;
+    openCashierSwitchModal(cashier.name);
+};
+
+window.deleteCashier = (index) => {
+    if (!isActiveCashierAdmin()) {
+        utils.showToast("Bu işlem için yönetici yetkisi gerekiyor.", "warning");
+        return;
+    }
+    const cashier = cashiers[index];
+    if (!cashier) return;
+    
+    utils.showCustomConfirm(
+        "Kasiyer Sil",
+        `"${cashier.name}" kasiyerini silmek istediğinize emin misiniz?`,
+        () => {
+            const wasActive = cashier.name === activeCashierName;
+            cashiers.splice(index, 1);
+            saveCashiers();
+            
+            if (wasActive) {
+                activeCashierName = cashiers.length > 0 ? cashiers[0].name : '';
+                localStorage.setItem('activeCashier', activeCashierName);
+                updateActiveCashierUI();
+            }
+            
+            renderCashiersList();
+            utils.showToast("Kasiyer silindi.");
+        }
+    );
+};
+
+let editingCashierIndex = null;
+window.editCashierName = (index) => {
+    const cashier = cashiers[index];
+    if (!cashier) return;
+    
+    editingCashierIndex = index;
+    const modal = document.getElementById('cashier-edit-modal');
+    const input = document.getElementById('edit-cashier-name-input');
+    const roleSelect = document.getElementById('edit-cashier-role-select');
+    const pContainer = document.getElementById('edit-cashier-permissions-container');
+    const checkboxes = document.querySelectorAll('.edit-cashier-permission-cb');
+    
+    const isAdmin = isActiveCashierAdmin();
+    
+    if (modal && input) {
+        input.value = cashier.name;
+        
+        if (roleSelect) {
+            roleSelect.value = cashier.role || 'cashier';
+            roleSelect.disabled = !isAdmin;
+        }
+        
+        if (pContainer) {
+            pContainer.style.display = (cashier.role === 'admin') ? 'none' : 'block';
+        }
+        
+        checkboxes.forEach(cb => {
+            cb.checked = !!(cashier.permissions && cashier.permissions.includes(cb.value));
+            cb.disabled = !isAdmin;
+        });
+        
+        modal.classList.add('active');
+        setTimeout(() => input.focus(), 100);
+    }
+};
+
+// --- KASİYER ŞİFRE DEĞİŞTİRME ---
+window.openPinChangeModal = () => {
+    const modal = document.getElementById('cashier-pin-change-modal');
+    if (!modal) return;
+    
+    const active = cashiers.find(c => c.name === activeCashierName);
+    if (!active) return;
+    
+    document.getElementById('pin-change-title').textContent = `"${active.name}" Kasiyerinin Şifre Değişimi`;
+    document.getElementById('pin-change-current').value = '';
+    document.getElementById('pin-change-new').value = '';
+    document.getElementById('pin-change-confirm').value = '';
+    document.getElementById('pin-change-error').textContent = '';
+    
+    modal.classList.add('active');
+    setTimeout(() => { document.getElementById('pin-change-current').focus(); }, 100);
+};
+
+function setupPinChangeModal() {
+    const btn = document.getElementById('save-pin-change-btn');
+    if (!btn) return;
+    
+    btn.onclick = () => {
+        const currentPinInput = document.getElementById('pin-change-current');
+        const newPinInput = document.getElementById('pin-change-new');
+        const confirmPinInput = document.getElementById('pin-change-confirm');
+        const errorEl = document.getElementById('pin-change-error');
+        
+        const currentPin = currentPinInput.value.trim();
+        const newPin = newPinInput.value.trim();
+        const confirmPin = confirmPinInput.value.trim();
+        
+        const active = cashiers.find(c => c.name === activeCashierName);
+        if (!active) return;
+        
+        if (currentPin !== active.pin) {
+            errorEl.textContent = "Mevcut şifre hatalı!";
+            return;
+        }
+        
+        if (!newPin || newPin.length !== 4 || !/^\d{4}$/.test(newPin)) {
+            errorEl.textContent = "Yeni şifre 4 haneli bir sayı olmalıdır.";
+            return;
+        }
+        
+        if (newPin === currentPin) {
+            errorEl.textContent = "Yeni şifre eskisiyle aynı olamaz.";
+            return;
+        }
+        
+        if (newPin !== confirmPin) {
+            errorEl.textContent = "Şifreler uyuşmuyor!";
+            return;
+        }
+        
+        if (cashiers.some(c => c.name !== activeCashierName && c.pin === newPin)) {
+            errorEl.textContent = "Bu şifre başka bir kasiyer tarafından kullanılıyor.";
+            return;
+        }
+        
+        active.pin = newPin;
+        saveCashiers();
+        
+        document.getElementById('cashier-pin-change-modal').classList.remove('active');
+        utils.showToast("Şifreniz başarıyla güncellendi.", "success");
+    };
+}
+
+// --- KASİYER DEĞİŞİM MODALI (PIN) ---
+function openCashierSwitchModal(targetName = '') {
+    const modal = document.getElementById('cashier-switch-modal');
+    if (!modal) return;
+    
+    modal.dataset.targetName = targetName;
+    const modalHeader = modal.querySelector('h2');
+    if (modalHeader) {
+        modalHeader.textContent = targetName ? `"${targetName}" Kasiyer Girişi` : "Kasiyer Değişimi";
+    }
+    
+    modal.classList.add('active');
+    updateActiveCashierUI();
+    
+    // PIN girişlerini temizle
+    const pinDigits = modal.querySelectorAll('.pin-digit');
+    pinDigits.forEach(d => { d.value = ''; d.classList.remove('error'); });
+    const errMsg = document.getElementById('pin-error-msg');
+    if (errMsg) errMsg.textContent = '';
+    
+    // İlk digit'e odaklan
+    setTimeout(() => { if (pinDigits[0]) pinDigits[0].focus(); }, 100);
+}
+
+function setupCashierSwitchModal() {
+    const modal = document.getElementById('cashier-switch-modal');
+    if (!modal) return;
+    
+    const pinDigits = modal.querySelectorAll('.pin-digit');
+    const errMsg = document.getElementById('pin-error-msg');
+    
+    pinDigits.forEach((digit, idx) => {
+        digit.addEventListener('input', (e) => {
+            const val = e.target.value;
+            // Sadece rakam kabul et
+            if (val && !/^\d$/.test(val)) {
+                e.target.value = '';
+                return;
+            }
+            
+            digit.classList.remove('error');
+            if (errMsg) errMsg.textContent = '';
+            
+            if (val && idx < 3) {
+                pinDigits[idx + 1].focus();
+            }
+            
+            // 4 hane tamamlandıysa PIN'i kontrol et
+            if (idx === 3 && val) {
+                const pin = Array.from(pinDigits).map(d => d.value).join('');
+                if (pin.length === 4) {
+                    checkCashierPin(pin);
+                }
+            }
+        });
+        
+        digit.addEventListener('keydown', (e) => {
+            if (e.key === 'Backspace' && !digit.value && idx > 0) {
+                pinDigits[idx - 1].focus();
+                pinDigits[idx - 1].value = '';
+            }
+            if (e.key === 'Escape') {
+                modal.classList.remove('active');
+            }
+        });
+        
+        // Yapıştırma desteği
+        digit.addEventListener('paste', (e) => {
+            e.preventDefault();
+            const pasted = (e.clipboardData || window.clipboardData).getData('text').trim();
+            if (/^\d{4}$/.test(pasted)) {
+                pinDigits.forEach((d, i) => { d.value = pasted[i]; });
+                checkCashierPin(pasted);
+            }
+        });
+    });
+}
+
+function checkCashierPin(pin) {
+    const modal = document.getElementById('cashier-switch-modal');
+    const pinDigits = modal ? modal.querySelectorAll('.pin-digit') : [];
+    const errMsg = document.getElementById('pin-error-msg');
+    
+    const targetName = modal ? modal.dataset.targetName : '';
+    let matched;
+    
+    if (targetName) {
+        const target = cashiers.find(c => c.name === targetName);
+        if (target && target.pin === pin) {
+            matched = target;
+        }
+    } else {
+        matched = cashiers.find(c => c.pin === pin);
+    }
+    
+    if (matched) {
+        if (matched.name === activeCashierName) {
+            if (errMsg) errMsg.textContent = 'Zaten aktif kasiyer.';
+            pinDigits.forEach(d => { d.value = ''; });
+            if (pinDigits[0]) pinDigits[0].focus();
+            return;
+        }
+        
+        activeCashierName = matched.name;
+        localStorage.setItem('activeCashier', matched.name);
+        updateActiveCashierUI();
+        renderCashiersList();
+        applyCashierPermissionsUI();
+        
+        if (modal) modal.classList.remove('active');
+        utils.showToast(`Kasiyer değiştirildi: ${matched.name}`, "success");
+        ipcRenderer.send('settings-updated'); // Diğer pencerelere bildir
+    } else {
+        // Hatalı PIN
+        pinDigits.forEach(d => { d.classList.add('error'); });
+        if (errMsg) errMsg.textContent = 'Hatalı PIN kodu!';
+        
+        setTimeout(() => {
+            pinDigits.forEach(d => { d.value = ''; d.classList.remove('error'); });
+            if (pinDigits[0]) pinDigits[0].focus();
+            if (errMsg) errMsg.textContent = '';
+        }, 1200);
+    }
+}
+
+// --- VERESİYE CARİ HESAP YÖNETİMİ ---
+let dbCustomers = [];
+let currentCustomerFilters = { query: '' };
+let dbSuppliers = [];
+let currentSupplierFilters = { query: '' };
+
+window.renderCustomersList = async () => {
+    try {
+        dbCustomers = await ipcRenderer.invoke('get-customers') || [];
+        const query = (document.getElementById('customer-search-input')?.value || '').toLowerCase().trim();
+        
+        const filtered = dbCustomers.filter(c => 
+            c.name.toLowerCase().includes(query) || 
+            (c.phone && c.phone.includes(query))
+        );
+
+        // Cari Özet Hesaplamaları
+        const totalCustomers = dbCustomers.length;
+        const totalReceivablesSum = dbCustomers.reduce((sum, c) => sum + (c.balance || 0), 0);
+        const limitedCustomers = dbCustomers.filter(c => c.limit > 0).length;
+
+        const totalCustEl = document.getElementById('total-customers-count');
+        const totalRecEl = document.getElementById('total-receivables');
+        const limCustEl = document.getElementById('limited-customers-count');
+
+        if (totalCustEl) totalCustEl.textContent = `${totalCustomers} Müşteri`;
+        if (totalRecEl) totalRecEl.textContent = `${totalReceivablesSum.toFixed(2)} ₺`;
+        if (limCustEl) limCustEl.textContent = limitedCustomers;
+
+        const list = document.getElementById('customers-list');
+        if (list) {
+            if (filtered.length === 0) {
+                list.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:16px; color:var(--text-muted);">Müşteri bulunamadı.</td></tr>';
+            } else {
+                list.innerHTML = filtered.map((cust, idx) => {
+                    const balance = cust.balance || 0;
+                    const limit = cust.limit || 0;
+                    const balanceClass = balance > 0 ? 'bakiye-danger' : 'bakiye-success';
+                    return `
+                        <tr>
+                            <td style="text-align: center; font-weight:600; font-size:12px;">${idx + 1}</td>
+                            <td style="font-weight:700; color:var(--text-main); font-size:13px;">${cust.name}</td>
+                            <td style="font-size:12px; color:var(--text-muted); font-weight:500;">${cust.phone || '—'}</td>
+                            <td style="font-size:12px; color:var(--text-muted); font-weight:500; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${cust.address || ''}">${cust.address || '—'}</td>
+                            <td class="${balanceClass}" style="font-size:13px;">${balance.toFixed(2)} ₺</td>
+                            <td style="font-size:12px; color:var(--text-main); font-weight:600;">${limit > 0 ? `${limit.toFixed(2)} ₺` : 'Limitsiz'}</td>
+                            <td style="text-align: center;">
+                                <div style="display:flex; justify-content:center; gap:6px;">
+                                    <button onclick="window.openPaymentModal('${cust.id}')" class="btn-icon" title="Tahsilat Yap" style="background:rgba(16, 185, 129, 0.1); color:var(--primary-color); width:28px; height:28px; border-radius:6px; border:none; cursor:pointer; display:flex; align-items:center; justify-content:center;">
+                                        <span class="material-symbols-rounded" style="font-size:16px;">price_check</span>
+                                    </button>
+                                    <button onclick="window.openHistoryModal('${cust.id}')" class="btn-icon" title="Cari Ekstre / Geçmiş" style="background:rgba(99, 102, 241, 0.1); color:var(--accent-color); width:28px; height:28px; border-radius:6px; border:none; cursor:pointer; display:flex; align-items:center; justify-content:center;">
+                                        <span class="material-symbols-rounded" style="font-size:16px;">receipt_long</span>
+                                    </button>
+                                    <button onclick="window.openCustomerModal('${cust.id}')" class="btn-icon" title="Düzenle" style="background:rgba(245, 158, 11, 0.1); color:#f59e0b; width:28px; height:28px; border-radius:6px; border:none; cursor:pointer; display:flex; align-items:center; justify-content:center;">
+                                        <span class="material-symbols-rounded" style="font-size:16px;">edit</span>
+                                    </button>
+                                    <button onclick="window.deleteCustomer('${cust.id}')" class="btn-icon" title="Müşteriyi Sil" style="background:rgba(239, 68, 68, 0.1); color:var(--danger); width:28px; height:28px; border-radius:6px; border:none; cursor:pointer; display:flex; align-items:center; justify-content:center;">
+                                        <span class="material-symbols-rounded" style="font-size:16px;">delete</span>
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+        }
+    } catch (e) {
+        console.error("Customers list render error:", e);
+    }
+};
+
+window.openCustomerModal = (customerId = '') => {
+    const modal = document.getElementById('customer-modal');
+    if (!modal) return;
+    
+    const titleEl = document.getElementById('customer-modal-title');
+    const form = document.getElementById('customer-form');
+    
+    if (form) form.reset();
+    document.getElementById('c-id').value = '';
+
+    if (customerId) {
+        titleEl.textContent = "Müşteri Bilgilerini Düzenle";
+        const customer = dbCustomers.find(c => c.id === customerId);
+        if (customer) {
+            document.getElementById('c-id').value = customer.id;
+            document.getElementById('c-name').value = customer.name;
+            document.getElementById('c-phone').value = customer.phone || '';
+            document.getElementById('c-email').value = customer.email || '';
+            document.getElementById('c-limit').value = customer.limit || '';
+            document.getElementById('c-address').value = customer.address || '';
+        }
+    } else {
+        titleEl.textContent = "Yeni Müşteri Ekle";
+    }
+
+    modal.classList.add('active');
+};
+
+window.deleteCustomer = async (id) => {
+    const customer = dbCustomers.find(c => c.id === id);
+    if (!customer) return;
+    
+    if (!isActiveCashierAdmin()) {
+        utils.showToast("Müşteri silmek için yönetici yetkisi gerekiyor.", "warning");
+        return;
+    }
+
+    utils.showCustomConfirm(
+        "Müşteri Hesabını Sil",
+        `"${customer.name}" isimli müşteriyi silmek istediğinize emin misiniz? Cari hareketleri de silinecektir.`,
+        async () => {
+            const success = await ipcRenderer.invoke('delete-customer', id);
+            if (success) {
+                utils.showToast("Müşteri hesabı silindi.");
+                await reloadData();
+                if (document.getElementById('customers-view').classList.contains('active')) {
+                    window.renderCustomersList();
+                }
+            }
+        }
+    );
+};
+
+window.openPaymentModal = (customerId) => {
+    const modal = document.getElementById('customer-payment-modal');
+    if (!modal) return;
+
+    const customer = dbCustomers.find(c => c.id === customerId);
+    if (!customer) return;
+
+    document.getElementById('cp-customer-id').value = customer.id;
+    document.getElementById('cp-customer-name').textContent = customer.name;
+    document.getElementById('cp-current-balance').textContent = `${(customer.balance || 0).toFixed(2)} ₺`;
+    document.getElementById('cp-amount').value = '';
+    document.getElementById('cp-description').value = '';
+
+    const btnCash = document.getElementById('btn-cp-cash');
+    const btnPos = document.getElementById('btn-cp-pos');
+    if (btnCash && btnPos) {
+        btnCash.click(); // Reset to cash default
+    }
+
+    modal.classList.add('active');
+    setTimeout(() => document.getElementById('cp-amount').focus(), 150);
+};
+
+window.openHistoryModal = async (customerId) => {
+    const modal = document.getElementById('customer-history-modal');
+    if (!modal) return;
+
+    const customer = dbCustomers.find(c => c.id === customerId);
+    if (!customer) return;
+
+    modal.dataset.customerId = customerId;
+    document.getElementById('ch-name').textContent = customer.name;
+    document.getElementById('ch-phone').textContent = `Telefon: ${customer.phone || 'Yok'}`;
+    document.getElementById('ch-balance').textContent = `${(customer.balance || 0).toFixed(2)} ₺`;
+
+    const list = document.getElementById('ch-transactions-list');
+    if (list) {
+        list.innerHTML = '<tr><td colspan="4" style="text-align:center; padding:16px;">Yükleniyor...</td></tr>';
+        
+        try {
+            const transactions = await ipcRenderer.invoke('get-customer-transactions', customerId) || [];
+            
+            if (transactions.length === 0) {
+                list.innerHTML = '<tr><td colspan="4" style="text-align:center; padding:16px; color:var(--text-muted);">Henüz hareket bulunmuyor.</td></tr>';
+            } else {
+                const sorted = [...transactions].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+                list.innerHTML = sorted.map(t => {
+                    const dateStr = new Date(t.timestamp).toLocaleString('tr-TR');
+                    const isDebt = t.type === 'borc';
+                    const typeBadge = isDebt 
+                        ? `<span class="badge" style="background:rgba(239, 68, 68, 0.15); color:var(--danger); border: 1px solid rgba(239, 68, 68, 0.25); font-size:11px; padding:2px 6px;">Borç</span>`
+                        : `<span class="badge" style="background:rgba(16, 185, 129, 0.15); color:var(--primary-color); border: 1px solid rgba(16, 185, 129, 0.25); font-size:11px; padding:2px 6px;">Ödeme</span>`;
+                    return `
+                        <tr>
+                            <td style="font-size:12px;">${dateStr}</td>
+                            <td>${typeBadge}</td>
+                            <td style="font-size:12px; color:var(--text-muted); font-weight:500;">${t.description || '—'}</td>
+                            <td style="text-align:right; font-weight:700; color:${isDebt ? 'var(--danger)' : 'var(--primary-color)'}; font-size:13px;">${t.amount.toFixed(2)} ₺</td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+        } catch(err) {
+            console.error("Transactions loading error:", err);
+            list.innerHTML = '<tr><td colspan="4" style="text-align:center; padding:16px; color:var(--danger);">Hareketler yüklenirken hata oluştu!</td></tr>';
+        }
+    }
+
+    modal.classList.add('active');
+};
+
+window.printCustomerStatement = async (customerId) => {
+    try {
+        const customer = dbCustomers.find(c => c.id === customerId);
+        if (!customer) return;
+
+        const transactions = await ipcRenderer.invoke('get-customer-transactions', customerId) || [];
+        const sorted = [...transactions].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+
+        const businessName = localStorage.getItem('businessName') || 'MARKET';
+        const businessAddress = localStorage.getItem('businessAddress') || '';
+        const printDate = new Date().toLocaleString('tr-TR');
+
+        let html = `
+        <!DOCTYPE html>
+        <html lang="tr" style="color-scheme: light !important; background: #ffffff !important; color: #000000 !important;">
+        <head>
+            <meta charset="utf-8">
+            <style>
+                * {
+                    color: #000000 !important;
+                    background-color: transparent !important;
+                    box-sizing: border-box;
+                    -webkit-font-smoothing: none !important;
+                    font-smoothing: none !important;
+                    text-rendering: optimizeSpeed !important;
+                }
+                html, body {
+                    background: #ffffff !important;
+                    color: #000000 !important;
+                    margin: 0;
+                    padding: 2px 4px;
+                    width: 250px !important;
+                    max-width: 250px !important;
+                    font-family: Arial, Helvetica, sans-serif;
+                    font-size: 11px;
+                    font-weight: bold !important;
+                    line-height: 1.4;
+                }
+                @page {
+                    size: auto;
+                    margin: 0;
+                }
+                .text-center {
+                    text-align: center;
+                }
+                .text-right {
+                    text-align: right;
+                }
+                .bold {
+                    font-weight: bold !important;
+                }
+                .business-title {
+                    font-size: 13px;
+                    font-weight: bold !important;
+                    text-transform: uppercase;
+                }
+                .divider {
+                    border-top: 2px dashed #000000;
+                    margin: 8px 0;
+                }
+                .info-table, .items-table {
+                    width: 100%;
+                    border-collapse: collapse;
+                }
+                .info-table td {
+                    font-size: 10px;
+                    padding: 2px 0;
+                    font-weight: bold !important;
+                }
+                .items-table th {
+                    border-bottom: 2px dashed #000000;
+                    text-align: left;
+                    font-size: 9px;
+                    padding-bottom: 4px;
+                    font-weight: bold !important;
+                }
+                .items-table td {
+                    padding: 4px 0;
+                    vertical-align: top;
+                    font-size: 9px;
+                    font-weight: bold !important;
+                }
+            </style>
+        </head>
+        <body>
+            <div class="text-center">
+                <div class="business-title">${businessName}</div>
+                ${businessAddress ? `<div style="font-size: 9px; font-weight: bold !important; margin-top: 1px; margin-bottom: 3px; word-break: break-word; line-height: 1.2;">${businessAddress}</div>` : ''}
+                <div style="font-size: 11px; text-transform: uppercase; margin-bottom: 4px; font-weight: bold !important;">Müşteri Cari Hesap Ekstresi</div>
+            </div>
+            
+            <div class="divider"></div>
+            
+            <table class="info-table">
+                <tr>
+                    <td class="bold">Müşteri:</td>
+                    <td class="text-right">${customer.name}</td>
+                </tr>
+                ${customer.phone ? `<tr><td class="bold">Telefon:</td><td class="text-right">${customer.phone}</td></tr>` : ''}
+                <tr>
+                    <td class="bold">Yazdırma Tarihi:</td>
+                    <td class="text-right">${printDate}</td>
+                </tr>
+            </table>
+            
+            <div class="divider"></div>
+            
+            <table class="items-table">
+                <thead>
+                    <tr>
+                        <th style="width: 45%;">Tarih / Açıklama</th>
+                        <th style="width: 25%; text-align: center;">Tür</th>
+                        <th style="width: 30%; text-align: right;">Tutar</th>
+                    </tr>
+                </thead>
+                <tbody>
+        `;
+
+        sorted.forEach(t => {
+            const dateStr = new Date(t.timestamp).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+            const typeStr = t.type === 'borc' ? 'BORÇ' : 'ÖDEME';
+            html += `
+                <tr>
+                    <td style="font-weight: bold !important; font-size: 9px; word-break: break-all;">
+                        <div>${dateStr}</div>
+                        <div style="font-size:8px; font-weight:normal; opacity:0.8;">${t.description || ''}</div>
+                    </td>
+                    <td style="text-align: center; font-size: 9px; vertical-align: middle;">${typeStr}</td>
+                    <td style="text-align: right; font-weight: bold !important; font-size: 10px; vertical-align: middle;">${t.type === 'borc' ? '+' : '-'}${t.amount.toFixed(2)} ₺</td>
+                </tr>
+            `;
+        });
+
+        html += `
+                </tbody>
+            </table>
+            
+            <div style="border-top: 2px dashed #000000; padding-top: 6px; margin-top: 8px;">
+                <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: bold !important; padding-top: 2px; color: #000000 !important;">
+                    <span>TOPLAM BORÇ BAKİYESİ</span>
+                    <span>${(customer.balance || 0).toFixed(2)} ₺</span>
+                </div>
+            </div>
+            
+            <div class="divider"></div>
+            
+            <div style="font-size: 10px; text-align: center; margin-top: 15px; font-weight: bold !important;">
+                De-Ja Yazılım Sistemleri tarafından üretilmiştir.
+            </div>
+        </body>
+        </html>
+        `;
+
+        utils.showToast("Ekstre yazdırılıyor...");
+        await ipcRenderer.invoke('print-label-sheet', { html, silent: true });
+    } catch(err) {
+        console.error("Print statement error:", err);
+        utils.showToast("Yazdırılırken bir hata oluştu.", "error");
+    }
+};
+
+function setupCustomerFeatures() {
+    const searchInput = document.getElementById('customer-search-input');
+    const clearBtn = document.getElementById('clear-customer-search');
+    if (searchInput) {
+        searchInput.addEventListener('input', (e) => {
+            const val = e.target.value;
+            if (clearBtn) clearBtn.style.display = val ? 'block' : 'none';
+            window.renderCustomersList();
+        });
+    }
+    if (clearBtn && searchInput) {
+        clearBtn.onclick = () => {
+            searchInput.value = '';
+            clearBtn.style.display = 'none';
+            window.renderCustomersList();
+            searchInput.focus();
+        };
+    }
+
+    const addCustBtn = document.getElementById('add-customer-btn');
+    if (addCustBtn) {
+        addCustBtn.onclick = () => window.openCustomerModal();
+    }
+
+    const btnQuickAdd = document.getElementById('btn-quick-add-customer');
+    if (btnQuickAdd) {
+        btnQuickAdd.onclick = () => window.openCustomerModal();
+    }
+
+    const form = document.getElementById('customer-form');
+    if (form) {
+        form.onsubmit = async (e) => {
+            e.preventDefault();
+            const id = document.getElementById('c-id').value;
+            const name = document.getElementById('c-name').value.trim();
+            const phone = document.getElementById('c-phone').value.trim();
+            const email = document.getElementById('c-email').value.trim();
+            const limitVal = document.getElementById('c-limit').value.trim();
+            const address = document.getElementById('c-address').value.trim();
+
+            const limit = limitVal ? parseFloat(limitVal) || 0 : 0;
+
+            const customerObj = { name, phone, email, limit, address };
+            if (id) customerObj.id = id;
+
+            const success = await ipcRenderer.invoke('save-customer', customerObj);
+            if (success) {
+                document.getElementById('customer-modal').classList.remove('active');
+                utils.showToast(id ? "Müşteri güncellendi." : "Müşteri eklendi.");
+                await reloadData();
+                if (document.getElementById('customers-view').classList.contains('active')) {
+                    window.renderCustomersList();
+                }
+            }
+        };
+    }
+
+    const paymentForm = document.getElementById('customer-payment-form');
+    if (paymentForm) {
+        paymentForm.onsubmit = async (e) => {
+            e.preventDefault();
+            const customerId = document.getElementById('cp-customer-id').value;
+            const amountVal = document.getElementById('cp-amount').value;
+            const desc = document.getElementById('cp-description').value.trim();
+            
+            const amount = parseFloat(amountVal) || 0;
+            if (amount <= 0) {
+                utils.showToast("Lütfen geçerli bir tutar girin!", "warning");
+                return;
+            }
+
+            const isPos = document.getElementById('btn-cp-pos').classList.contains('active');
+            const paymentType = isPos ? 'POS' : 'Nakit';
+
+            const transactionObj = {
+                customerId,
+                type: 'odeme',
+                amount,
+                description: desc || `${paymentType} Tahsilat`
+            };
+
+            const success = await ipcRenderer.invoke('add-customer-transaction', transactionObj);
+            if (success) {
+                document.getElementById('customer-payment-modal').classList.remove('active');
+                utils.showToast("Tahsilat işlemi kaydedildi.");
+                await reloadData();
+                if (document.getElementById('customers-view').classList.contains('active')) {
+                    window.renderCustomersList();
+                }
+            }
+        };
+    }
+
+    const btnCpCash = document.getElementById('btn-cp-cash');
+    const btnCpPos = document.getElementById('btn-cp-pos');
+    if (btnCpCash && btnCpPos) {
+        btnCpCash.onclick = () => {
+            btnCpCash.classList.add('active');
+            btnCpCash.style.borderColor = 'var(--primary-color)';
+            btnCpCash.style.background = 'rgba(16, 185, 129, 0.1)';
+            btnCpCash.style.color = 'var(--primary-color)';
+
+            btnCpPos.classList.remove('active');
+            btnCpPos.style.borderColor = 'var(--border-color)';
+            btnCpPos.style.background = 'var(--bg-color)';
+            btnCpPos.style.color = 'var(--text-muted)';
+        };
+
+        btnCpPos.onclick = () => {
+            btnCpPos.classList.add('active');
+            btnCpPos.style.borderColor = 'var(--primary-color)';
+            btnCpPos.style.background = 'rgba(16, 185, 129, 0.1)';
+            btnCpPos.style.color = 'var(--primary-color)';
+
+            btnCpCash.classList.remove('active');
+            btnCpCash.style.borderColor = 'var(--border-color)';
+            btnCpCash.style.background = 'var(--bg-color)';
+            btnCpCash.style.color = 'var(--text-muted)';
+        };
+    }
+
+    const fillAllBtn = document.getElementById('btn-cp-fill-all');
+    if (fillAllBtn) {
+        fillAllBtn.onclick = () => {
+            const balanceStr = document.getElementById('cp-current-balance').textContent;
+            const balance = parseFloat(balanceStr) || 0;
+            if (balance > 0) {
+                document.getElementById('cp-amount').value = balance.toFixed(2);
+            }
+        };
+    }
+
+    const printStatementBtn = document.getElementById('btn-print-statement');
+    if (printStatementBtn) {
+        printStatementBtn.onclick = () => {
+            const customerId = document.getElementById('customer-history-modal').dataset.customerId;
+            if (customerId) window.printCustomerStatement(customerId);
+        };
+    }
+
+    const vSearchInput = document.getElementById('veresiye-customer-search');
+    const vResultsDiv = document.getElementById('veresiye-customer-results');
+    const clearSelectedBtn = document.getElementById('clear-selected-customer');
+
+    if (vSearchInput && vResultsDiv) {
+        vSearchInput.addEventListener('input', async (e) => {
+            const val = e.target.value.toLowerCase().trim();
+            if (!val) {
+                vResultsDiv.innerHTML = '';
+                vResultsDiv.style.display = 'none';
+                return;
+            }
+
+            dbCustomers = await ipcRenderer.invoke('get-customers') || [];
+
+            const matched = dbCustomers.filter(c => 
+                c.name.toLowerCase().includes(val) || 
+                (c.phone && c.phone.includes(val))
+            );
+
+            if (matched.length === 0) {
+                vResultsDiv.innerHTML = '<div style="padding:10px; color:var(--text-muted); font-size:12px; text-align:center;">Müşteri bulunamadı</div>';
+            } else {
+                vResultsDiv.innerHTML = matched.map(c => `
+                    <div class="veresiye-autocomplete-item" data-id="${c.id}" data-name="${c.name}" data-balance="${c.balance || 0}" data-limit="${c.limit || 0}">
+                        <div style="font-weight:700;">${c.name}</div>
+                        <div style="font-size:11px; opacity:0.8;">Borç: ${(c.balance || 0).toFixed(2)} ₺</div>
+                    </div>
+                `).join('');
+            }
+            vResultsDiv.style.display = 'block';
+        });
+
+        vResultsDiv.addEventListener('click', (e) => {
+            const item = e.target.closest('.veresiye-autocomplete-item');
+            if (item) {
+                const id = item.dataset.id;
+                const name = item.dataset.name;
+                const balance = parseFloat(item.dataset.balance) || 0;
+                const limit = parseFloat(item.dataset.limit) || 0;
+
+                document.getElementById('selected-customer-id').value = id;
+                document.getElementById('selected-customer-info').innerHTML = `Seçilen Müşteri: <strong>${name}</strong><br><span style="font-size:11px; opacity:0.9;">Borç: ${balance.toFixed(2)} ₺ ${limit > 0 ? `/ Limit: ${limit.toFixed(2)} ₺` : ''}</span>`;
+                
+                document.getElementById('selected-customer-display').style.display = 'flex';
+                vSearchInput.style.display = 'none';
+                document.getElementById('btn-quick-add-customer').style.display = 'none';
+                vResultsDiv.style.display = 'none';
+                vResultsDiv.innerHTML = '';
+            }
+        });
+    }
+
+    if (clearSelectedBtn && vSearchInput) {
+        clearSelectedBtn.onclick = () => {
+            document.getElementById('selected-customer-id').value = '';
+            document.getElementById('selected-customer-display').style.display = 'none';
+            vSearchInput.value = '';
+            vSearchInput.style.display = 'block';
+            document.getElementById('btn-quick-add-customer').style.display = 'flex';
+            vSearchInput.focus();
+        };
+    }
+}
+
+// --- GELEN ÜRÜN FATURALARI VE STOK GİRİŞ SİSTEMİ ---
+window.renderInvoicesList = async () => {
+    try {
+        dbInvoices = await ipcRenderer.invoke('get-invoices') || [];
+        const query = (document.getElementById('invoice-search-input')?.value || '').toLowerCase().trim();
+        
+        const filtered = dbInvoices.filter(inv => 
+            inv.number.toLowerCase().includes(query) || 
+            inv.supplier.toLowerCase().includes(query)
+        );
+
+        // Fatura Özet Hesaplamaları
+        const totalInvoices = dbInvoices.length;
+        const totalAmount = dbInvoices.reduce((sum, inv) => sum + (inv.totalAmount || 0), 0);
+        const totalItemsCount = dbInvoices.reduce((sum, inv) => {
+            return sum + (inv.items || []).reduce((itemSum, item) => itemSum + (parseFloat(item.quantity) || 0), 0);
+        }, 0);
+
+        const totalInvoicesCountEl = document.getElementById('total-invoices-count');
+        const totalInvoicesAmountEl = document.getElementById('total-invoices-amount');
+        const totalInvoiceItemsCountEl = document.getElementById('total-invoice-items-count');
+
+        if (totalInvoicesCountEl) totalInvoicesCountEl.textContent = `${totalInvoices} Fatura`;
+        if (totalInvoicesAmountEl) totalInvoicesAmountEl.textContent = `${totalAmount.toFixed(2)} ₺`;
+        if (totalInvoiceItemsCountEl) totalInvoiceItemsCountEl.textContent = `${totalItemsCount.toLocaleString('tr-TR', { maximumFractionDigits: 2 })} Adet`;
+
+        const list = document.getElementById('invoices-list');
+        if (list) {
+            if (filtered.length === 0) {
+                list.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:16px; color:var(--text-muted);">Fatura bulunamadı.</td></tr>';
+            } else {
+                const sorted = [...filtered].sort((a, b) => new Date(b.timestamp || b.id) - new Date(a.timestamp || a.id));
+                list.innerHTML = sorted.map((inv, idx) => {
+                    const dateStr = inv.date ? new Date(inv.date).toLocaleDateString('tr-TR') : '—';
+                    const itemsCount = (inv.items || []).length;
+                    const paymentMethodStr = inv.paymentMethod || 'Peşin';
+                    const paymentBadge = paymentMethodStr === 'Veresiye' 
+                        ? `<span style="background:rgba(239, 68, 68, 0.1); color:var(--danger); padding:2px 6px; border-radius:4px; font-weight:700; font-size:11px;">Veresiye</span>`
+                        : `<span style="background:rgba(16, 185, 129, 0.1); color:var(--primary-color); padding:2px 6px; border-radius:4px; font-weight:700; font-size:11px;">Peşin</span>`;
+
+                    return `
+                        <tr>
+                            <td style="text-align: center; font-weight:600; font-size:12px;">${idx + 1}</td>
+                            <td style="font-size:12px; color:var(--text-main); font-weight:500;">${dateStr}</td>
+                            <td style="font-weight:700; color:var(--text-main); font-size:13px; font-family:monospace;">${inv.number}</td>
+                            <td style="font-size:13px; color:var(--text-main); font-weight:600;">${inv.supplier}</td>
+                            <td style="text-align: center;">${paymentBadge}</td>
+                            <td style="font-size:12px; color:var(--text-muted); font-weight:500;">${itemsCount} Kalem</td>
+                            <td style="font-weight:700; color:var(--primary-color); font-size:13px;">${(inv.totalAmount || 0).toFixed(2)} ₺</td>
+                            <td style="text-align: center;">
+                                <button onclick="window.viewInvoiceDetails('${inv.id}')" class="btn-icon" title="Detayları Görüntüle" style="background:rgba(99, 102, 241, 0.1); color:var(--accent-color); width:28px; height:28px; border-radius:6px; border:none; cursor:pointer; display:inline-flex; align-items:center; justify-content:center;">
+                                    <span class="material-symbols-rounded" style="font-size:16px;">visibility</span>
+                                </button>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+        }
+    } catch (e) {
+        console.error("Invoices list render error:", e);
+    }
+};
+
+window.openInvoiceModal = () => {
+    const modal = document.getElementById('invoice-modal');
+    if (!modal) return;
+
+    document.getElementById('inv-number').value = '';
+    document.getElementById('inv-supplier').value = '';
+    document.getElementById('inv-supplier-id').value = '';
+    document.getElementById('inv-payment-method').value = 'Peşin';
+    document.getElementById('inv-date').value = new Date().toISOString().split('T')[0];
+    document.getElementById('inv-description').value = '';
+    document.getElementById('invoice-product-search').value = '';
+    
+    invoiceItems = [];
+    renderInvoiceItemsTable();
+
+    modal.classList.add('active');
+    setTimeout(() => document.getElementById('inv-number').focus(), 150);
+};
+
+window.viewInvoiceDetails = async (invoiceId) => {
+    const modal = document.getElementById('invoice-details-modal');
+    if (!modal) return;
+
+    dbInvoices = await ipcRenderer.invoke('get-invoices') || [];
+    const inv = dbInvoices.find(i => i.id === invoiceId);
+    if (!inv) {
+        utils.showToast("Fatura bulunamadı!", "error");
+        return;
+    }
+
+    document.getElementById('vd-number').textContent = inv.number;
+    document.getElementById('vd-supplier').textContent = `${inv.supplier} (${inv.paymentMethod || 'Peşin'})`;
+    document.getElementById('vd-date').textContent = inv.date ? new Date(inv.date).toLocaleDateString('tr-TR') : '—';
+    document.getElementById('vd-items-count').textContent = `${(inv.items || []).length} Kalem`;
+    document.getElementById('vd-total').textContent = `${(inv.totalAmount || 0).toFixed(2)} ₺`;
+
+    const list = document.getElementById('vd-items-list');
+    if (list) {
+        list.innerHTML = (inv.items || []).map(item => {
+            const qty = parseFloat(item.quantity) || 0;
+            const purchase = parseFloat(item.purchasePrice) || 0;
+            const kdv = parseInt(item.kdv) || 0;
+            const sale = parseFloat(item.salePrice || item.price) || 0;
+            const baseTotal = qty * purchase;
+            const lineTotal = baseTotal * (1 + kdv / 100);
+            return `
+                <tr>
+                    <td style="font-family:monospace; font-size:12px;">${item.barcode}</td>
+                    <td style="font-weight:600; font-size:13px; color:var(--text-main);">${item.name}</td>
+                    <td style="text-align:center; font-size:13px; font-weight:700;">${qty}</td>
+                    <td style="text-align:right; font-size:13px; font-weight:600;">${purchase.toFixed(2)} ₺</td>
+                    <td style="text-align:center; font-size:12px;">%${kdv}</td>
+                    <td style="text-align:right; font-size:13px; font-weight:600;">${sale > 0 ? `${sale.toFixed(2)} ₺` : '—'}</td>
+                    <td style="text-align:right; font-weight:700; color:var(--primary-color); font-size:13px;">${lineTotal.toFixed(2)} ₺</td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    modal.classList.add('active');
+};
+
+function renderInvoiceItemsTable() {
+    const list = document.getElementById('invoice-items-list');
+    if (!list) return;
+
+    if (invoiceItems.length === 0) {
+        list.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:16px; color:var(--text-muted);">Henüz ürün eklenmedi. Barkod okutun veya arayın.</td></tr>';
+        calculateInvoiceTotals();
+        return;
+    }
+
+    list.innerHTML = invoiceItems.map((item, idx) => {
+        const qty = parseFloat(item.quantity) || 0;
+        const purchase = parseFloat(item.purchasePrice) || 0;
+        const kdv = parseInt(item.kdv) || 0;
+        const sale = parseFloat(item.salePrice) || 0;
+        const baseTotal = qty * purchase;
+        const lineTotal = baseTotal * (1 + kdv / 100);
+
+        return `
+            <tr data-index="${idx}">
+                <td style="font-family:monospace; font-size:12px; vertical-align:middle;">${item.barcode}</td>
+                <td style="font-weight:600; font-size:13px; color:var(--text-main); vertical-align:middle;">${item.name}</td>
+                <td style="text-align:center; vertical-align:middle;">
+                    <input type="number" class="item-qty-input" value="${qty}" min="0.01" step="0.01" style="width:70px; text-align:center; padding:4px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-weight:700;">
+                </td>
+                <td style="text-align:right; vertical-align:middle;">
+                    <input type="number" class="item-purchase-input" value="${purchase.toFixed(2)}" min="0.00" step="0.01" style="width:90px; text-align:right; padding:4px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-weight:600;">
+                </td>
+                <td style="text-align:center; vertical-align:middle;">
+                    <select class="item-kdv-select" style="padding:4px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                        <option value="0" ${kdv === 0 ? 'selected' : ''}>%0</option>
+                        <option value="1" ${kdv === 1 ? 'selected' : ''}>%1</option>
+                        <option value="8" ${kdv === 8 ? 'selected' : ''}>%8</option>
+                        <option value="10" ${kdv === 10 ? 'selected' : ''}>%10</option>
+                        <option value="18" ${kdv === 18 ? 'selected' : ''}>%18</option>
+                        <option value="20" ${kdv === 20 ? 'selected' : ''}>%20</option>
+                    </select>
+                </td>
+                <td style="text-align:right; vertical-align:middle;">
+                    <input type="number" class="item-sale-input" value="${sale > 0 ? sale.toFixed(2) : ''}" placeholder="${(parseFloat(item.currentPrice) || 0).toFixed(2)}" min="0.00" step="0.01" style="width:90px; text-align:right; padding:4px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-weight:600;">
+                </td>
+                <td class="item-line-total" style="text-align:right; font-weight:700; color:var(--primary-color); font-size:13px; vertical-align:middle;">${lineTotal.toFixed(2)} ₺</td>
+                <td style="text-align:center; vertical-align:middle;">
+                    <button class="btn-icon delete-invoice-item-btn" style="background:rgba(239, 68, 68, 0.1); color:var(--danger); width:28px; height:28px; border-radius:6px; border:none; cursor:pointer;">
+                        <span class="material-symbols-rounded" style="font-size:16px;">delete</span>
+                    </button>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    calculateInvoiceTotals();
+}
+
+function calculateInvoiceTotals() {
+    let subtotal = 0;
+    let kdvTotal = 0;
+
+    invoiceItems.forEach(item => {
+        const qty = parseFloat(item.quantity) || 0;
+        const purchase = parseFloat(item.purchasePrice) || 0;
+        const kdv = parseInt(item.kdv) || 0;
+
+        const baseTotal = qty * purchase;
+        const taxAmount = baseTotal * (kdv / 100);
+
+        subtotal += baseTotal;
+        kdvTotal += taxAmount;
+    });
+
+    const total = subtotal + kdvTotal;
+
+    const subtotalEl = document.getElementById('inv-subtotal');
+    const kdvEl = document.getElementById('inv-kdv');
+    const totalEl = document.getElementById('inv-total');
+
+    if (subtotalEl) subtotalEl.textContent = `${subtotal.toFixed(2)} ₺`;
+    if (kdvEl) kdvEl.textContent = `${kdvTotal.toFixed(2)} ₺`;
+    if (totalEl) totalEl.textContent = `${total.toFixed(2)} ₺`;
+}
+
+function addInvoiceItem(p) {
+    const existing = invoiceItems.find(item => item.barcode === p.barcode);
+    if (existing) {
+        existing.quantity += 1;
+    } else {
+        invoiceItems.push({
+            barcode: p.barcode,
+            name: p.name,
+            quantity: 1,
+            purchasePrice: parseFloat(p.purchasePrice) || 0,
+            kdv: parseInt(p.kdv) || 0,
+            salePrice: parseFloat(p.price) || 0,
+            currentPrice: parseFloat(p.price) || 0
+        });
+    }
+    renderInvoiceItemsTable();
+}
+
+window.quickAddInvoiceProduct = (barcode) => {
+    utils.showCustomConfirm(
+        "Yeni Ürün Tanımla",
+        `"${barcode}" barkodlu ürün sistemde bulunamadı. Yeni bir ürün kartı oluşturmak ister misiniz?`,
+        () => {
+            window.openProductModal(barcode, true); // forceNew = true
+        }
+    );
+};
+
+function setupInvoiceFeatures() {
+    const searchInput = document.getElementById('invoice-search-input');
+    const clearBtn = document.getElementById('clear-invoice-search');
+    
+    if (searchInput) {
+        searchInput.addEventListener('input', (e) => {
+            const val = e.target.value;
+            if (clearBtn) clearBtn.style.display = val ? 'block' : 'none';
+            window.renderInvoicesList();
+        });
+    }
+    
+    if (clearBtn && searchInput) {
+        clearBtn.onclick = () => {
+            searchInput.value = '';
+            clearBtn.style.display = 'none';
+            window.renderInvoicesList();
+            searchInput.focus();
+        };
+    }
+
+    const addInvoiceBtn = document.getElementById('add-invoice-btn');
+    if (addInvoiceBtn) {
+        addInvoiceBtn.onclick = () => window.openInvoiceModal();
+    }
+
+    const itemSearchInput = document.getElementById('invoice-product-search');
+    const resultsDiv = document.getElementById('invoice-product-results');
+
+    if (itemSearchInput && resultsDiv) {
+        itemSearchInput.addEventListener('input', async (e) => {
+            const val = e.target.value.toLowerCase().trim();
+            if (!val) {
+                resultsDiv.innerHTML = '';
+                resultsDiv.style.display = 'none';
+                return;
+            }
+
+            const matched = dbProducts.filter(p => 
+                p.name.toLowerCase().includes(val) || 
+                p.barcode.includes(val) ||
+                (p.extraBarcodes && p.extraBarcodes.some(eb => eb.toLowerCase().includes(val)))
+            );
+
+            if (matched.length === 0) {
+                resultsDiv.innerHTML = '<div style="padding:10px; color:var(--text-muted); font-size:12px; text-align:center;">Ürün bulunamadı. Enter tuşuna basarak yeni ürün oluşturabilirsiniz.</div>';
+            } else {
+                resultsDiv.innerHTML = matched.map(p => `
+                    <div class="veresiye-autocomplete-item" data-barcode="${p.barcode}">
+                        <div style="font-weight:700;">${p.name}</div>
+                        <div style="font-size:11px; opacity:0.8;">Barkod: ${p.barcode} | Fiyat: ${p.price.toFixed(2)} ₺ | Stok: ${p.stock}</div>
+                    </div>
+                `).join('');
+            }
+            resultsDiv.style.display = 'block';
+        });
+
+        itemSearchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                const val = itemSearchInput.value.trim();
+                if (!val) return;
+
+                // Direct barcode matching
+                const p = dbProducts.find(x => x.barcode === val || (x.extraBarcodes && x.extraBarcodes.includes(val)));
+                if (p) {
+                    addInvoiceItem(p);
+                    itemSearchInput.value = '';
+                    resultsDiv.style.display = 'none';
+                } else {
+                    window.quickAddInvoiceProduct(val);
+                    itemSearchInput.value = '';
+                    resultsDiv.style.display = 'none';
+                }
+            }
+        });
+
+        resultsDiv.addEventListener('click', (e) => {
+            const item = e.target.closest('.veresiye-autocomplete-item');
+            if (item) {
+                const bc = item.dataset.barcode;
+                const p = dbProducts.find(x => x.barcode === bc);
+                if (p) {
+                    addInvoiceItem(p);
+                    itemSearchInput.value = '';
+                    resultsDiv.style.display = 'none';
+                    resultsDiv.innerHTML = '';
+                }
+            }
+        });
+    }
+
+    const list = document.getElementById('invoice-items-list');
+    if (list) {
+        list.addEventListener('input', (e) => {
+            const tr = e.target.closest('tr');
+            if (!tr) return;
+            const idx = parseInt(tr.dataset.index, 10);
+            const item = invoiceItems[idx];
+            if (!item) return;
+
+            if (e.target.classList.contains('item-qty-input')) {
+                item.quantity = parseFloat(e.target.value) || 0;
+            } else if (e.target.classList.contains('item-purchase-input')) {
+                item.purchasePrice = parseFloat(e.target.value) || 0;
+            } else if (e.target.classList.contains('item-sale-input')) {
+                item.salePrice = parseFloat(e.target.value) || 0;
+            }
+
+            const qty = parseFloat(item.quantity) || 0;
+            const purchase = parseFloat(item.purchasePrice) || 0;
+            const kdv = parseInt(item.kdv) || 0;
+            const lineTotal = (qty * purchase) * (1 + kdv / 100);
+
+            const lineTotalEl = tr.querySelector('.item-line-total');
+            if (lineTotalEl) lineTotalEl.textContent = `${lineTotal.toFixed(2)} ₺`;
+
+            calculateInvoiceTotals();
+        });
+
+        list.addEventListener('change', (e) => {
+            const tr = e.target.closest('tr');
+            if (!tr) return;
+            const idx = parseInt(tr.dataset.index, 10);
+            const item = invoiceItems[idx];
+            if (!item) return;
+
+            if (e.target.classList.contains('item-kdv-select')) {
+                item.kdv = parseInt(e.target.value) || 0;
+                
+                const qty = parseFloat(item.quantity) || 0;
+                const purchase = parseFloat(item.purchasePrice) || 0;
+                const kdv = parseInt(item.kdv) || 0;
+                const lineTotal = (qty * purchase) * (1 + kdv / 100);
+
+                const lineTotalEl = tr.querySelector('.item-line-total');
+                if (lineTotalEl) lineTotalEl.textContent = `${lineTotal.toFixed(2)} ₺`;
+
+                calculateInvoiceTotals();
+            }
+        });
+
+        list.addEventListener('click', (e) => {
+            const btn = e.target.closest('.delete-invoice-item-btn');
+            if (btn) {
+                const tr = btn.closest('tr');
+                if (!tr) return;
+                const idx = parseInt(tr.dataset.index, 10);
+                invoiceItems.splice(idx, 1);
+                renderInvoiceItemsTable();
+            }
+        });
+    }
+
+    const saveInvoiceBtn = document.getElementById('btn-save-invoice');
+    if (saveInvoiceBtn) {
+        saveInvoiceBtn.onclick = async () => {
+            const num = document.getElementById('inv-number').value.trim();
+            const supplier = document.getElementById('inv-supplier').value.trim();
+            const date = document.getElementById('inv-date').value;
+            const desc = document.getElementById('inv-description').value.trim();
+            const paymentMethod = document.getElementById('inv-payment-method').value;
+            const supplierId = document.getElementById('inv-supplier-id').value.trim();
+
+            if (!num || !supplier || !date) {
+                utils.showToast("Lütfen fatura no, tedarikçi ve tarihi eksikosiz doldurun!", "warning");
+                return;
+            }
+
+            if (invoiceItems.length === 0) {
+                utils.showToast("Lütfen faturaya en az bir ürün ekleyin!", "warning");
+                return;
+            }
+
+            let finalSupplierId = supplierId;
+            if (!finalSupplierId) {
+                dbSuppliers = await ipcRenderer.invoke('get-suppliers') || [];
+                const existingSupplier = dbSuppliers.find(s => s.name.toLowerCase() === supplier.toLowerCase());
+                if (existingSupplier) {
+                    finalSupplierId = existingSupplier.id;
+                } else {
+                    const newId = Date.now().toString() + '_auto';
+                    const newSupplier = {
+                        id: newId,
+                        name: supplier,
+                        createdAt: Date.now(),
+                        balance: 0
+                    };
+                    const saved = await ipcRenderer.invoke('save-supplier', newSupplier);
+                    if (saved) {
+                        finalSupplierId = newId;
+                        dbSuppliers.push(newSupplier);
+                    }
+                }
+            }
+
+            const invoiceObj = {
+                number: num,
+                supplier: supplier,
+                supplierId: finalSupplierId || undefined,
+                paymentMethod: paymentMethod,
+                date: date,
+                description: desc,
+                items: invoiceItems.map(item => ({
+                    barcode: item.barcode,
+                    name: item.name,
+                    quantity: parseFloat(item.quantity) || 0,
+                    purchasePrice: parseFloat(item.purchasePrice) || 0,
+                    kdv: parseInt(item.kdv) || 0,
+                    salePrice: parseFloat(item.salePrice) || 0
+                })),
+                totalAmount: parseFloat(document.getElementById('inv-total').textContent.replace(/[^\d.]/g, '')) || 0
+            };
+
+            const success = await ipcRenderer.invoke('save-invoice', invoiceObj);
+            if (success) {
+                document.getElementById('invoice-modal').classList.remove('active');
+                utils.showToast("Fatura başarıyla kaydedildi, stok ve fiyatlar güncellendi.");
+                await reloadData();
+            } else {
+                utils.showToast("Fatura kaydedilirken bir hata oluştu!", "error");
+            }
+        };
+    }
+
+    setupSupplierFeatures();
+}
+
+// --- TOPTANCI (TEDARİKÇİ) YÖNETİM SİSTEMİ ---
+window.renderSuppliersList = async () => {
+    try {
+        dbSuppliers = await ipcRenderer.invoke('get-suppliers') || [];
+        const query = (document.getElementById('supplier-search-input')?.value || '').toLowerCase().trim();
+
+        const filtered = dbSuppliers.filter(s => 
+            s.name.toLowerCase().includes(query) || 
+            (s.contact && s.contact.toLowerCase().includes(query)) ||
+            (s.phone && s.phone.includes(query))
+        );
+
+        // Cari Özet Hesaplamaları
+        const totalSuppliers = dbSuppliers.length;
+        const totalBalance = dbSuppliers.reduce((sum, s) => sum + (s.balance || 0), 0);
+        
+        // Bu ay yapılan ödemeleri hesapla
+        let monthlyPayments = 0;
+        const startOfMonth = new Date();
+        startOfMonth.setDate(1);
+        startOfMonth.setHours(0,0,0,0);
+
+        for (const s of dbSuppliers) {
+            const txs = await ipcRenderer.invoke('get-supplier-transactions', s.id) || [];
+            const thisMonthOdemeler = txs.filter(t => t.type === 'odeme' && new Date(t.timestamp) >= startOfMonth);
+            monthlyPayments += thisMonthOdemeler.reduce((sum, t) => sum + t.amount, 0);
+        }
+
+        const totalSuppliersCountEl = document.getElementById('total-suppliers-count');
+        const totalSuppliersBalanceEl = document.getElementById('total-suppliers-balance');
+        const monthlySuppliersPaymentsEl = document.getElementById('monthly-suppliers-payments');
+
+        if (totalSuppliersCountEl) totalSuppliersCountEl.textContent = `${totalSuppliers} Firma`;
+        if (totalSuppliersBalanceEl) totalSuppliersBalanceEl.textContent = `${totalBalance.toFixed(2)} ₺`;
+        if (monthlySuppliersPaymentsEl) monthlySuppliersPaymentsEl.textContent = `${monthlyPayments.toFixed(2)} ₺`;
+
+        const list = document.getElementById('suppliers-list');
+        if (list) {
+            if (filtered.length === 0) {
+                list.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:16px; color:var(--text-muted);">Toptancı bulunamadı.</td></tr>';
+            } else {
+                list.innerHTML = filtered.map((s, idx) => {
+                    const balanceClass = s.balance > 0 ? 'bakiye-danger' : (s.balance < 0 ? 'bakiye-success' : '');
+                    const contactStr = s.contact || '—';
+                    const phoneStr = s.phone || '—';
+                    const addressStr = s.address || '—';
+                    return `
+                        <tr>
+                            <td style="text-align: center; font-weight:600; font-size:12px;">${idx + 1}</td>
+                            <td style="font-weight:700; color:var(--text-main); font-size:13px;">${s.name}</td>
+                            <td style="font-size:13px; color:var(--text-main); font-weight:500;">${contactStr}</td>
+                            <td style="font-size:13px; color:var(--text-main); font-family:monospace;">${phoneStr}</td>
+                            <td style="font-size:12px; color:var(--text-muted); max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${addressStr}">${addressStr}</td>
+                            <td class="${balanceClass}" style="font-size:14px;">${(s.balance || 0).toFixed(2)} ₺</td>
+                            <td style="text-align: center;">
+                                <div style="display:flex; gap:6px; justify-content:center;">
+                                    <button onclick="window.openSupplierPaymentModal('${s.id}')" class="btn btn-primary" style="padding:4px 8px; font-size:11px; display:flex; align-items:center; gap:2px; background-color: var(--primary-color);">
+                                        <span class="material-symbols-rounded" style="font-size:14px;">payments</span>Ödeme Yap
+                                    </button>
+                                    <button onclick="window.openSupplierHistoryModal('${s.id}')" class="btn btn-secondary" style="padding:4px 8px; font-size:11px; display:flex; align-items:center; gap:2px;">
+                                        <span class="material-symbols-rounded" style="font-size:14px;">history</span>Ekstre
+                                    </button>
+                                    <button onclick="window.openSupplierModal('${s.id}')" class="btn-icon" title="Düzenle" style="background:rgba(99,102,241,0.1); color:var(--accent-color); width:26px; height:26px; border-radius:6px; border:none; cursor:pointer;">
+                                        <span class="material-symbols-rounded" style="font-size:14px;">edit</span>
+                                    </button>
+                                    <button onclick="window.deleteSupplier('${s.id}')" class="btn-icon" title="Sil" style="background:rgba(239,68,68,0.1); color:var(--danger); width:26px; height:26px; border-radius:6px; border:none; cursor:pointer;">
+                                        <span class="material-symbols-rounded" style="font-size:14px;">delete</span>
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+        }
+    } catch (e) {
+        console.error("Suppliers list render error:", e);
+    }
+};
+
+window.openSupplierModal = async (supplierId = null) => {
+    const modal = document.getElementById('supplier-modal');
+    if (!modal) return;
+
+    const title = document.getElementById('supplier-modal-title');
+    const form = document.getElementById('supplier-form');
+
+    form.reset();
+    document.getElementById('supplier-id').value = '';
+
+    if (supplierId) {
+        if (title) title.textContent = "Toptancı Düzenle";
+        dbSuppliers = await ipcRenderer.invoke('get-suppliers') || [];
+        const s = dbSuppliers.find(x => x.id === supplierId);
+        if (s) {
+            document.getElementById('supplier-id').value = s.id;
+            document.getElementById('supplier-name').value = s.name;
+            document.getElementById('supplier-contact').value = s.contact || '';
+            document.getElementById('supplier-phone').value = s.phone || '';
+            document.getElementById('supplier-address').value = s.address || '';
+        }
+    } else {
+        if (title) title.textContent = "Yeni Toptancı Ekle";
+    }
+
+    modal.classList.add('active');
+    setTimeout(() => document.getElementById('supplier-name').focus(), 150);
+};
+
+window.deleteSupplier = (id) => {
+    utils.showCustomConfirm(
+        "Toptancıyı Sil",
+        "Bu toptancıyı ve bu toptancıya ait tüm hareket geçmişini silmek istediğinize emin misiniz? Bu işlem geri alınamaz!",
+        async () => {
+            const res = await ipcRenderer.invoke('delete-supplier', id);
+            if (res) {
+                utils.showToast("Toptancı başarıyla silindi.");
+                await reloadData();
+            } else {
+                utils.showToast("Toptancı silinirken hata oluştu!", "error");
+            }
+        }
+    );
+};
+
+window.openSupplierPaymentModal = async (supplierId) => {
+    const modal = document.getElementById('supplier-payment-modal');
+    if (!modal) return;
+
+    dbSuppliers = await ipcRenderer.invoke('get-suppliers') || [];
+    const s = dbSuppliers.find(x => x.id === supplierId);
+    if (!s) {
+        utils.showToast("Toptancı bulunamadı!", "error");
+        return;
+    }
+
+    document.getElementById('supplier-payment-id').value = s.id;
+    document.getElementById('sp-supplier-name').textContent = s.name;
+    document.getElementById('sp-supplier-balance').textContent = `${(s.balance || 0).toFixed(2)} ₺`;
+    document.getElementById('sp-amount').value = '';
+    document.getElementById('sp-description').value = '';
+    document.getElementById('sp-type').value = 'Nakit';
+
+    modal.classList.add('active');
+    setTimeout(() => document.getElementById('sp-amount').focus(), 150);
+};
+
+window.openSupplierHistoryModal = async (supplierId) => {
+    const modal = document.getElementById('supplier-history-modal');
+    if (!modal) return;
+
+    dbSuppliers = await ipcRenderer.invoke('get-suppliers') || [];
+    const s = dbSuppliers.find(x => x.id === supplierId);
+    if (!s) {
+        utils.showToast("Toptancı bulunamadı!", "error");
+        return;
+    }
+
+    document.getElementById('sh-supplier-name').textContent = s.name;
+    document.getElementById('sh-supplier-info').textContent = `Yetkili: ${s.contact || '—'} | Tel: ${s.phone || '—'}`;
+    document.getElementById('sh-supplier-balance').textContent = `${(s.balance || 0).toFixed(2)} ₺`;
+
+    modal.dataset.supplierId = s.id;
+
+    const txs = await ipcRenderer.invoke('get-supplier-transactions', s.id) || [];
+    const list = document.getElementById('supplier-history-list');
+    if (list) {
+        if (txs.length === 0) {
+            list.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">Cari hareket bulunamadı.</td></tr>';
+        } else {
+            const sorted = [...txs].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+            list.innerHTML = sorted.map(t => {
+                const dateStr = new Date(t.timestamp).toLocaleString('tr-TR');
+                const isBorc = t.type === 'borc';
+                const borcAmount = isBorc ? `${t.amount.toFixed(2)} ₺` : '—';
+                const odemeAmount = !isBorc ? `${t.amount.toFixed(2)} ₺` : '—';
+                const typeText = isBorc ? 'Borç (Fatura)' : `Ödeme (${t.paymentMethod || 'Peşin'})`;
+                const typeStyle = isBorc ? 'color:var(--danger); font-weight:600;' : 'color:var(--primary-color); font-weight:600;';
+
+                return `
+                    <tr>
+                        <td style="font-size:12px; color:var(--text-muted);">${dateStr}</td>
+                        <td style="font-weight:600; color:var(--text-main); font-size:13px;">${t.description || '—'}</td>
+                        <td style="font-size:12px; ${typeStyle}">${typeText}</td>
+                        <td style="text-align:right; font-weight:600; color:var(--danger); font-size:13px;">${borcAmount}</td>
+                        <td style="text-align:right; font-weight:600; color:var(--primary-color); font-size:13px;">${odemeAmount}</td>
+                        <td style="text-align:center;">
+                            <button onclick="window.deleteSupplierTransaction('${s.id}', '${t.id}')" class="btn-icon" title="İşlemi Sil" style="background:rgba(239,68,68,0.1); color:var(--danger); width:24px; height:24px; border-radius:6px; border:none; cursor:pointer;">
+                                <span class="material-symbols-rounded" style="font-size:12px;">delete</span>
+                            </button>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+    }
+
+    modal.classList.add('active');
+};
+
+window.deleteSupplierTransaction = async (supplierId, txId) => {
+    utils.showCustomConfirm(
+        "Hareketi Sil",
+        "Bu cari hareketi silmek istediğinize emin misiniz? (Toptancı bakiyesi güncellenecektir)",
+        async () => {
+            const txs = await ipcRenderer.invoke('get-supplier-transactions', supplierId) || [];
+            const tx = txs.find(t => t.id === txId);
+            if (!tx) return;
+
+            const correctionTx = {
+                id: Date.now().toString() + '_corr',
+                supplierId: supplierId,
+                type: tx.type === 'borc' ? 'odeme' : 'borc',
+                amount: tx.amount,
+                description: `Hatalı İşlem İptali (${tx.description || 'Cari Hareket'})`,
+                timestamp: new Date().toISOString()
+            };
+
+            const success = await ipcRenderer.invoke('add-supplier-transaction', correctionTx);
+            if (success) {
+                utils.showToast("Cari hareket iptal edildi ve bakiye güncellendi.");
+                await reloadData();
+                if (document.getElementById('supplier-history-modal').classList.contains('active')) {
+                    window.openSupplierHistoryModal(supplierId);
+                }
+            } else {
+                utils.showToast("İşlem iptal edilirken hata oluştu!", "error");
+            }
+        }
+    );
+};
+
+window.printSupplierStatement = async (supplierId) => {
+    dbSuppliers = await ipcRenderer.invoke('get-suppliers') || [];
+    const s = dbSuppliers.find(x => x.id === supplierId);
+    if (!s) return;
+
+    const txs = await ipcRenderer.invoke('get-supplier-transactions', s.id) || [];
+    const sorted = [...txs].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+
+    let rowsHtml = sorted.map((t, idx) => {
+        const dateStr = new Date(t.timestamp).toLocaleString('tr-TR');
+        const isBorc = t.type === 'borc';
+        const borcStr = isBorc ? `${t.amount.toFixed(2)} ₺` : '—';
+        const odemeStr = !isBorc ? `${t.amount.toFixed(2)} ₺` : '—';
+        return `
+            <tr>
+                <td style="border:1px solid #ddd; padding:6px; font-size:11px;">${dateStr}</td>
+                <td style="border:1px solid #ddd; padding:6px; font-size:11px; font-weight:600;">${t.description || '—'}</td>
+                <td style="border:1px solid #ddd; padding:6px; font-size:11px; color:${isBorc ? '#ef4444' : '#10b981'}; font-weight:600;">${isBorc ? 'Borç (Alınan Ürün)' : 'Ödeme (Yapılan Ödeme)'}</td>
+                <td style="border:1px solid #ddd; padding:6px; font-size:11px; text-align:right;">${borcStr}</td>
+                <td style="border:1px solid #ddd; padding:6px; font-size:11px; text-align:right;">${odemeStr}</td>
+            </tr>
+        `;
+    }).join('');
+
+    const htmlContent = `
+        <html>
+        <head>
+            <title>Cari Hesap Ekstresi - ${s.name}</title>
+            <style>
+                body { font-family: 'Inter', sans-serif; color: #333; padding: 20px; }
+                .header { text-align: center; margin-bottom: 20px; border-bottom: 2px solid #10b981; padding-bottom: 10px; }
+                .info-table { width: 100%; margin-bottom: 20px; border-collapse: collapse; }
+                .info-table td { padding: 4px; font-size: 12px; }
+                .main-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+                .main-table th { background: #f3f4f6; border: 1px solid #ddd; padding: 8px; font-size: 11px; text-align: left; }
+                .total-box { margin-top: 20px; text-align: right; font-size: 14px; font-weight: 700; border-top: 2px solid #ddd; padding-top: 10px; }
+            </style>
+        </head>
+        <body>
+            <div class="header">
+                <h2 style="margin:0; color:#10b981;">TOPTANCI CARİ HESAP EKSTRESİ</h2>
+                <p style="margin:5px 0 0 0; font-size:12px; color:#666;">Ekstre Tarihi: ${new Date().toLocaleString('tr-TR')}</p>
+            </div>
+            <table class="info-table">
+                <tr>
+                    <td style="font-weight:700; width:120px;">Firma Adı:</td>
+                    <td>${s.name}</td>
+                    <td style="font-weight:700; text-align:right; width:120px;">Net Kalan Borç:</td>
+                    <td style="text-align:right; font-weight:700; color:#ef4444; font-size:14px;">${(s.balance || 0).toFixed(2)} ₺</td>
+                </tr>
+                <tr>
+                    <td style="font-weight:700;">Yetkili Kişi:</td>
+                    <td>${s.contact || '—'}</td>
+                    <td style="font-weight:700; text-align:right;">Telefon:</td>
+                    <td style="text-align:right;">${s.phone || '—'}</td>
+                </tr>
+            </table>
+            <table class="main-table">
+                <thead>
+                    <tr>
+                        <th>Tarih</th>
+                        <th>Açıklama / Detay</th>
+                        <th>İşlem Tipi</th>
+                        <th style="text-align:right;">Borç (Giriş)</th>
+                        <th style="text-align:right;">Ödeme (Çıkış)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${rowsHtml || '<tr><td colspan="5" style="text-align:center; padding:10px;">Hareket bulunamadı.</td></tr>'}
+                </tbody>
+            </table>
+            <div class="total-box">
+                GÜNCEL TOPLAM BORÇ HESABI: <span style="color:#ef4444; font-size:16px;">${(s.balance || 0).toFixed(2)} ₺</span>
+            </div>
+        </body>
+        </html>
+    `;
+
+    await ipcRenderer.invoke('print-label-sheet', { html: htmlContent, silent: false });
+};
+
+function setupSupplierFeatures() {
+    const tabBtns = document.querySelectorAll('#invoices-view .tab-btn');
+    const tabContents = document.querySelectorAll('#invoices-view .tab-content-item');
+
+    tabBtns.forEach(btn => {
+        btn.onclick = () => {
+            tabBtns.forEach(b => {
+                b.classList.remove('active');
+                b.style.background = 'var(--surface-light)';
+                b.style.color = 'var(--text-muted)';
+            });
+            btn.classList.add('active');
+            btn.style.background = 'var(--primary-color)';
+            btn.style.color = 'var(--bg-color)';
+
+            const target = btn.dataset.tab;
+            tabContents.forEach(content => {
+                if (content.id === target + '-content') {
+                    content.style.display = 'flex';
+                } else {
+                    content.style.display = 'none';
+                }
+            });
+
+            if (target === 'invoices-tab') {
+                window.renderInvoicesList();
+            } else if (target === 'suppliers-tab') {
+                window.renderSuppliersList();
+            }
+        };
+    });
+
+    const supplierSearchInput = document.getElementById('supplier-search-input');
+    const clearSupplierBtn = document.getElementById('clear-supplier-search');
+
+    if (supplierSearchInput) {
+        supplierSearchInput.addEventListener('input', (e) => {
+            const val = e.target.value;
+            if (clearSupplierBtn) clearSupplierBtn.style.display = val ? 'block' : 'none';
+            window.renderSuppliersList();
+        });
+    }
+
+    if (clearSupplierBtn && supplierSearchInput) {
+        clearSupplierBtn.onclick = () => {
+            supplierSearchInput.value = '';
+            clearSupplierBtn.style.display = 'none';
+            window.renderSuppliersList();
+            supplierSearchInput.focus();
+        };
+    }
+
+    const addSupplierBtn = document.getElementById('add-supplier-btn');
+    if (addSupplierBtn) {
+        addSupplierBtn.onclick = () => window.openSupplierModal();
+    }
+
+    const supplierForm = document.getElementById('supplier-form');
+    if (supplierForm) {
+        supplierForm.onsubmit = async (e) => {
+            e.preventDefault();
+            const id = document.getElementById('supplier-id').value;
+            const name = document.getElementById('supplier-name').value.trim();
+            const contact = document.getElementById('supplier-contact').value.trim();
+            const phone = document.getElementById('supplier-phone').value.trim();
+            const address = document.getElementById('supplier-address').value.trim();
+
+            if (!name) return;
+
+            const supplierObj = {
+                id: id || undefined,
+                name,
+                contact,
+                phone,
+                address
+            };
+
+            const success = await ipcRenderer.invoke('save-supplier', supplierObj);
+            if (success) {
+                document.getElementById('supplier-modal').classList.remove('active');
+                utils.showToast("Toptancı başarıyla kaydedildi.");
+                await reloadData();
+            } else {
+                utils.showToast("Toptancı kaydedilirken hata oluştu!", "error");
+            }
+        };
+    }
+
+    const supplierPaymentForm = document.getElementById('supplier-payment-form');
+    if (supplierPaymentForm) {
+        supplierPaymentForm.onsubmit = async (e) => {
+            e.preventDefault();
+            const supplierId = document.getElementById('supplier-payment-id').value;
+            const amount = parseFloat(document.getElementById('sp-amount').value) || 0;
+            const description = document.getElementById('sp-description').value.trim();
+            const type = document.getElementById('sp-type').value;
+
+            if (amount <= 0 || !supplierId) return;
+
+            const transactionObj = {
+                supplierId: supplierId,
+                type: 'odeme',
+                amount: amount,
+                description: description || `Cari Borç Ödemesi (${type})`,
+                paymentMethod: type
+            };
+
+            const success = await ipcRenderer.invoke('add-supplier-transaction', transactionObj);
+            if (success) {
+                document.getElementById('supplier-payment-modal').classList.remove('active');
+                utils.showToast("Ödeme işlemi başarıyla kaydedildi.");
+                await reloadData();
+            } else {
+                utils.showToast("Ödeme kaydedilirken hata oluştu!", "error");
+            }
+        };
+    }
+
+    const printSuppStatementBtn = document.getElementById('btn-print-supplier-statement');
+    if (printSuppStatementBtn) {
+        printSuppStatementBtn.onclick = () => {
+            const modal = document.getElementById('supplier-history-modal');
+            const supplierId = modal.dataset.supplierId;
+            if (supplierId) {
+                window.printSupplierStatement(supplierId);
+            }
+        };
+    }
+
+    const invSupplierInput = document.getElementById('inv-supplier');
+    const invSupplierIdInput = document.getElementById('inv-supplier-id');
+    const autocompleteDiv = document.getElementById('invoice-supplier-autocomplete');
+
+    if (invSupplierInput && autocompleteDiv) {
+        invSupplierInput.addEventListener('input', async (e) => {
+            const val = e.target.value.toLowerCase().trim();
+            invSupplierIdInput.value = '';
+
+            if (!val) {
+                autocompleteDiv.innerHTML = '';
+                autocompleteDiv.style.display = 'none';
+                return;
+            }
+
+            dbSuppliers = await ipcRenderer.invoke('get-suppliers') || [];
+            const matched = dbSuppliers.filter(s => s.name.toLowerCase().includes(val));
+
+            if (matched.length === 0) {
+                autocompleteDiv.innerHTML = '<div style="padding:10px; color:var(--text-muted); font-size:12px; text-align:center;">Kayıtlı toptancı bulunamadı. Yeni cari isim olarak faturaya eklenecektir.</div>';
+            } else {
+                autocompleteDiv.innerHTML = matched.map(s => `
+                    <div class="veresiye-autocomplete-item supplier-select-item" data-id="${s.id}" data-name="${s.name}">
+                        <div style="font-weight:700;">${s.name}</div>
+                        <div style="font-size:11px; opacity:0.8;">Bakiye: ${(s.balance || 0).toFixed(2)} ₺ | Telefon: ${s.phone || '—'}</div>
+                    </div>
+                `).join('');
+            }
+            autocompleteDiv.style.display = 'block';
+        });
+
+        autocompleteDiv.addEventListener('click', (e) => {
+            const item = e.target.closest('.supplier-select-item');
+            if (item) {
+                invSupplierInput.value = item.dataset.name;
+                invSupplierIdInput.value = item.dataset.id;
+                autocompleteDiv.style.display = 'none';
+                autocompleteDiv.innerHTML = '';
+            }
+        });
+
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('#inv-supplier') && !e.target.closest('#invoice-supplier-autocomplete')) {
+                autocompleteDiv.style.display = 'none';
+            }
+        });
+    }
+}
+
+// Start
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
