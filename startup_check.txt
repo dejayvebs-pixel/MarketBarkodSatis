@@ -1,12 +1,22 @@
-Exit Code: 0
+Exit Code: null
 
 STDOUT:
 
-Uygulama zaten açık. İkinci örnek sonlandırılıyor.
 SQLite Database initialized at: C:\Users\DeJaWu\AppData\Roaming\De-Ja Market Yazılımları\market_data.sqlite
 Sync server running on port 3000
 
 
 STDERR:
-[14984:0902/085117.942:ERROR:process_singleton_win.cc(464)] Lock file can not be created! Error code: 32
+[18332:0902/085807.453:INFO:CONSOLE(1728)] "App starting...", source: file:///D:/Yaz%C4%B1l%C4%B1m%20Dosyalar%C4%B1/Projeler/MarketBarkodSatis/renderer.js (1728)
+[18332:0902/085807.611:INFO:CONSOLE(2)] "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security
+  Policy set or a policy with "unsafe-eval" enabled. This exposes users of
+  this app to unnecessary security risks.
+
+For more information and help, consult
+https://electronjs.org/docs/tutorial/security.
+This warning will not show up
+once the app is packaged.", source: node:electron/js2c/renderer_init (2)
+[18332:0902/085807.637:INFO:CONSOLE(5141)] "Otomatik yedekleme tetikleniyor...", source: file:///D:/Yaz%C4%B1l%C4%B1m%20Dosyalar%C4%B1/Projeler/MarketBarkodSatis/renderer.js (5141)
+[18332:0902/085807.651:INFO:CONSOLE(1818)] "App ready.", source: file:///D:/Yaz%C4%B1l%C4%B1m%20Dosyalar%C4%B1/Projeler/MarketBarkodSatis/renderer.js (1818)
+[18332:0902/085807.675:INFO:CONSOLE(5147)] "Otomatik yedekleme tamamlandı.", source: file:///D:/Yaz%C4%B1l%C4%B1m%20Dosyalar%C4%B1/Projeler/MarketBarkodSatis/renderer.js (5147)
 

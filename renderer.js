@@ -3946,9 +3946,11 @@ function setupEventListeners() {
                 htmlContent = generateThermalPrintHtml(products, size);
             }
             
+            const printPrinter = localStorage.getItem('printPrinter') || '';
+            const printSize = paper === 'a4' ? 'A4' : '80mm';
             utils.showToast("Yazdırılıyor...");
             try {
-                await ipcRenderer.invoke('print-label-sheet', { html: htmlContent });
+                await ipcRenderer.invoke('print-label-sheet', { html: htmlContent, silent: false, printerName: printPrinter, printSize: printSize });
                 labelModal.classList.remove('active');
             } catch(e) {
                 utils.showToast("Yazdırma hatası: " + e.message, "error");
