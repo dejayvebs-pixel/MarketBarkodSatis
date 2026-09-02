@@ -13,17 +13,23 @@
                     text-rendering: optimizeSpeed !important;
                 }
                 html, body {
+                    position: absolute !important;
+                    top: 0 !important;
+                    left: 0 !important;
                     background: #ffffff !important;
                     color: #000000 !important;
-                    margin: 0;
-                    padding: 2px 4px;
-                    width: 250px !important;
-                    max-width: 250px !important;
+                    margin: 0 !important;
+                    padding-top: 0px !important;
+                    padding-bottom: 0px !important;
+                    padding-left: 0px !important;
+                    padding-right: 0px !important;
+                    width: 290px !important;
+                    max-width: 290px !important;
                     font-family: Arial, Helvetica, sans-serif;
                     font-size: 11px;
                     font-weight: bold !important; /* Force bold for high print density */
                     line-height: 1.4;
-                    box-sizing: border-box;
+                    box-sizing: border-box !important;
                 }
                 @page {
                     size: auto;
@@ -46,8 +52,7 @@
                     color: #000000 !important;
                 }
                 .divider {
-                    border-top: 2px dashed #000000; /* Thicker dashed line for visible separator */
-                    margin: 8px 0;
+                    border-top: 2px dashed #000000; margin: 8px 0;
                 }
                 .info-table, .items-table {
                     width: 100%;
@@ -95,29 +100,41 @@
         </head>
         <body>
             <div class="text-center">
-                <div class="business-title">Doğu Market</div>
-                <div style="font-size: 9px; color: #000000 !important; font-weight: bold !important; margin-top: 1px; margin-bottom: 3px; word-break: break-word; line-height: 1.2;">Yeşiltepe Mah. Eren Sokak. No:2 Merkez/Batman</div>
+                <div style="font-size: 28px; margin-bottom: 4px;">&#x1F3EA;</div>
+                <div class="business-title">DOĞU MARKET</div>
+                
+                
                 <div style="font-size: 11px; text-transform: uppercase; margin-bottom: 4px; color: #000000 !important; font-weight: bold !important;">Fiş / Satış Belgesi</div>
             </div>
             
             <div class="divider"></div>
             
             <table class="info-table">
+                
                 <tr>
                     <td class="bold">Tarih:</td>
-                    <td class="text-right">06.06.2026 19:29:26</td>
+                    <td class="text-right">02.09.2026 07:47:33</td>
                 </tr>
+                
                 <tr>
                     <td class="bold">Fiş No:</td>
-                    <td class="text-right">#366491</td>
+                    <td class="text-right">#453870</td>
                 </tr>
+                
+                <tr>
+                    <td class="bold">Kasa No:</td>
+                    <td class="text-right">Kasa 1</td>
+                </tr>
+                
+                
                 <tr>
                     <td class="bold">Kasiyer:</td>
-                    <td class="text-right">ahmet</td>
+                    <td class="text-right">Sadullah</td>
                 </tr>
+                
                 <tr>
                     <td class="bold">Ödeme:</td>
-                    <td class="text-right">Nakit</td>
+                    <td class="text-right">Nakit (İADE)</td>
                 </tr>
             </table>
             
@@ -135,52 +152,93 @@
         
                 <tr>
                     <td style="font-weight: bold !important; font-size: 10px; word-break: break-all; color: #000000 !important;">
-                        3000 KALIN SİGARA
+                        PARLEMENT SET <span style="font-size:8px;">(%0)</span>
                     </td>
-                    <td style="text-align: center; font-size: 9px; color: #000000 !important; font-weight: bold !important; vertical-align: middle;">1x60.00</td>
-                    <td style="text-align: right; font-weight: bold !important; font-size: 10px; color: #000000 !important; vertical-align: middle;">60.00 ₺</td>
+                    <td style="text-align: center; font-size: 9px; color: #000000 !important; font-weight: bold !important; vertical-align: middle;">-1x250.00</td>
+                    <td style="text-align: right; font-weight: bold !important; font-size: 10px; color: #000000 !important; vertical-align: middle;">-250.00 ₺</td>
                 </tr>
             
                 <tr>
                     <td style="font-weight: bold !important; font-size: 10px; word-break: break-all; color: #000000 !important;">
-                        Beyaz Pınar Su
+                        SLAZENGER SET <span style="font-size:8px;">(%0)</span>
                     </td>
-                    <td style="text-align: center; font-size: 9px; color: #000000 !important; font-weight: bold !important; vertical-align: middle;">2x10.00</td>
-                    <td style="text-align: right; font-weight: bold !important; font-size: 10px; color: #000000 !important; vertical-align: middle;">20.00 ₺</td>
-                </tr>
-            
-                <tr>
-                    <td style="font-weight: bold !important; font-size: 10px; word-break: break-all; color: #000000 !important;">
-                        BULGUR ÇEŞİTLERİ KG
-                    </td>
-                    <td style="text-align: center; font-size: 9px; color: #000000 !important; font-weight: bold !important; vertical-align: middle;">1x35.00</td>
-                    <td style="text-align: right; font-weight: bold !important; font-size: 10px; color: #000000 !important; vertical-align: middle;">35.00 ₺</td>
+                    <td style="text-align: center; font-size: 9px; color: #000000 !important; font-weight: bold !important; vertical-align: middle;">-1x650.00</td>
+                    <td style="text-align: right; font-weight: bold !important; font-size: 10px; color: #000000 !important; vertical-align: middle;">-650.00 ₺</td>
                 </tr>
             
                 </tbody>
             </table>
             
             <div style="border-top: 2px dashed #000000; padding-top: 6px; margin-top: 8px;">
+                
                 <div style="display: flex; justify-content: space-between; font-size: 10px; font-weight: bold !important; color: #000000 !important; margin-bottom: 2px;">
                     <span>ARA TOPLAM</span>
-                    <span>115.00 ₺</span>
+                    <span>-900.00 ₺</span>
                 </div>
                 <div style="display: flex; justify-content: space-between; font-size: 10px; font-weight: bold !important; color: #000000 !important; margin-bottom: 4px;">
                     <span>KDV TOPLAMI</span>
                     <span>0.00 ₺</span>
                 </div>
+                
+                
                 <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: bold !important; border-top: 1px dashed #000000; padding-top: 6px; color: #000000 !important;">
                     <span>GENEL TOPLAM</span>
-                    <span>115.00 ₺</span>
+                    <span>-900.00 ₺</span>
                 </div>
+                
+                <div style="margin-top: 6px; border-top: 1px dashed #000000; padding-top: 4px;">
+                    <table style="width: 100%; border-collapse: collapse;">
+                        <tr>
+                            <td style="font-size: 9px; font-weight: bold !important; border-bottom: 1px dashed #000000;">KDV Oranı</td>
+                            <td style="font-size: 9px; font-weight: bold !important; border-bottom: 1px dashed #000000; text-align: right;">Matrah</td>
+                            <td style="font-size: 9px; font-weight: bold !important; border-bottom: 1px dashed #000000; text-align: right;">KDV</td>
+                        </tr>
+                        
+                        <tr>
+                            <td style="font-size: 9px; font-weight: bold !important;">%0</td>
+                            <td style="font-size: 9px; font-weight: bold !important; text-align: right;">-900.00</td>
+                            <td style="font-size: 9px; font-weight: bold !important; text-align: right;">0.00</td>
+                        </tr>
+                        
+                    </table>
+                </div>
+                
             </div>
+            
+            
             
             <div class="divider"></div>
             
             <div class="footer">
-                <div class="bold">TEŞEKKÜR EDERİZ</div>
-                <div style="margin-top: 2px; font-weight: bold !important;">Yine Bekleriz!</div>
+                <div style="white-space: pre-wrap; line-height: 1.3;">İyi günler dileriz. Yine bekleriz...</div>
+                <div style="font-size: 9px; font-weight: normal !important; text-align: center; margin-top: 8px; color: #000000 !important;">İadeler için fiş ibrazı gereklidir.</div>
             </div>
+
+            
+            <div style="text-align: center; margin-top: 12px; display: flex; justify-content: center;">
+                <svg id="receipt-barcode-svg"></svg>
+            </div>
+            
+
+            <script src="file://D:/Yazılım Dosyaları/Projeler/MarketBarkodSatis/assets/js/JsBarcode.all.min.js"></script>
+            <script>
+                window.onload = () => {
+                    try {
+                        if (document.getElementById('receipt-barcode-svg')) {
+                            JsBarcode("#receipt-barcode-svg", "1788324453870", {
+                                format: "CODE128",
+                                width: 1.2,
+                                height: 35,
+                                displayValue: true,
+                                fontSize: 10,
+                                margin: 0
+                            });
+                        }
+                    } catch(e) {
+                        console.error("Barcode print error:", e);
+                    }
+                };
+            </script>
         </body>
         </html>
         

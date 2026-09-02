@@ -1,13 +1,14 @@
 {
   "name": "marketbarkodsatis",
-  "version": "2.7.5",
-  "description": "Profesyonel Market Barkod Satış ve Stok Yönetim Yazılımı",
+  "version": "2.9.8",
+  "description": "Profesyonel DE-JA POS Satış ve Stok Yönetim Yazılımı",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "build": "electron-builder --windows",
-    "set-branch": "node \"C:\\Users\\Yusuf\\.gemini\\antigravity-ide\\brain\\05aa0d3e-c6a8-4b4b-8919-57acbc745bbc\\scratch\\set_default_branch.js\"",
-    "check-branch": "node check_default_branch.js"
+    "check-branch": "node check_default_branch.js",
+    "test-startup": "node test_startup.js",
+    "upload-assets": "node upload_current_release.js"
   },
   "keywords": [],
   "author": "De-Ja Yazılım Sistemleri",
@@ -15,21 +16,37 @@
   "type": "commonjs",
   "build": {
     "appId": "com.dejayazilim.marketpos",
-    "productName": "De-Ja Market Yazılımları",
+    "productName": "DE-JA POS",
     "copyright": "Copyright © 2026 De-Ja Yazılım Sistemleri",
     "directories": {
       "output": "dist"
     },
     "win": {
-      "target": "nsis",
-      "publisherName": "De-Ja Yazılım Sistemleri"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
+      ],
+      "publisherName": "De-Ja Yazılım Sistemleri",
+      "artifactName": "marketbarkodsatis-setup-${version}-${arch}.${ext}",
+      "verifyUpdateCodeSignature": false,
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": true,
+      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "De-Ja Market Yazılımları"
+      "shortcutName": "DE-JA POS",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     },
     "publish": [
       {
@@ -40,13 +57,14 @@
     ]
   },
   "devDependencies": {
-    "electron": "^30.0.0",
+    "electron": "^29.3.0",
     "electron-builder": "^24.13.3"
   },
   "dependencies": {
+    "better-sqlite3": "^11.3.0",
     "cors": "^2.8.6",
+    "electron-updater": "^6.2.1",
     "express": "^5.2.1",
-    "internal-ip": "^6.2.0",
     "socket.io": "^4.8.3",
     "xlsx": "^0.18.5"
   }

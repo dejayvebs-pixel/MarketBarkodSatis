@@ -3,8 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Market Barkod Satış</title>
+    <title>DE-JA POS</title>
     <link rel="stylesheet" href="style.css">
+    <script src="js/qrcode.min.js"></script>
+    <script src="js/chart.umd.js"></script>
 </head>
 <body>
     <div class="app-container">
@@ -12,7 +14,7 @@
         <aside class="sidebar">
             <div class="logo" style="display:flex; align-items:center; width:100%;">
                 <span class="material-symbols-rounded">shopping_cart_checkout</span>
-                <h1 id="app-logo-text" style="margin:0; font-size:20px; font-weight:700;"><span>Market</span></h1>
+                <h1 id="app-logo-text" style="margin:0; font-size:20px; font-weight:700;"><span>DE-JA POS</span></h1>
                 <button id="toggle-sidebar-btn" title="Menüyü Daralt/Genişlet" style="background:none; border:none; color:var(--text-muted); cursor:pointer; padding:6px; margin-left:auto; display:flex; align-items:center; border-radius:50%; transition:background 0.2s;">
                     <span class="material-symbols-rounded" style="font-size:22px; transition: transform 0.2s;">menu_open</span>
                 </button>
@@ -52,15 +54,6 @@
                         <p class="name" id="sidebar-user-name">Sadullah Bey</p>
                         <p class="role">Yönetici</p>
                     </div>
-                    <button id="license-toggle" title="Lisans Bilgisi" style="background:none; border:none; color:var(--text-muted); cursor:pointer; padding:5px; margin-left:auto; display:flex; align-items:center;">
-                        <span class="material-symbols-rounded" style="font-size:20px;">verified</span>
-                    </button>
-                </div>
-                <div id="license-details" style="display:none; margin-top: 15px; padding: 12px; border-radius: 12px; background: rgba(16,185,129,0.05); border: 1px solid rgba(16,185,129,0.1); font-size: 11px; color: var(--text-muted); line-height: 1.6; animation: slideIn 0.3s ease;">
-                    <p style="font-weight: 600; color: var(--primary-color); margin-bottom: 4px;">Sistem Lisans Sahibi</p>
-                    <p style="color: var(--text-main); font-weight: 500;">Sadullah Üzüm</p>
-                    <p>Tel: 0543 212 99 76</p>
-                    <p>E-posta: dejayvebs@gmail.com</p>
                 </div>
             </div>
         </aside>
@@ -71,20 +64,40 @@
                 <div class="header-info">
                     <h2 id="view-title" style="font-size: 18px; font-weight: 600; color: var(--text-muted);">Satış Ekranı</h2>
                 </div>
+                <!-- Mobil Canlı Bağlantı Durum Göstergesi (Orta Üst) -->
+                <div id="pc-mobile-status-container" style="display: flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 20px; background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.15); margin: 0 auto;" title="Mobil Bağlantı Durumu">
+                    <div id="pc-mobile-status-dot" style="width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; transition: all 0.3s ease;"></div>
+                    <span id="pc-mobile-status-text" style="font-size: 11px; font-weight: 600; color: var(--text-main);">Mobil: İstemci Bekleniyor</span>
+                </div>
                 <div class="header-actions">
                     <button id="close-touch-window-btn" class="btn btn-secondary" style="display: none; background: rgba(239, 68, 68, 0.15); color: var(--danger); border: 1px solid var(--danger); padding: 6px 12px; font-size: 13px; font-weight: 700; height: 36px; border-radius: 10px; align-items: center; gap: 6px; cursor: pointer; transition: all 0.2s;">
                         <span class="material-symbols-rounded" style="font-size: 18px; color: var(--danger);">close</span>
                         Ekranı Kapat
                     </button>
+                    <button id="toggle-customer-display-btn" class="theme-toggle" title="Müşteri Ekranı (2. Ekran)">
+                        <span class="material-symbols-rounded">desktop_windows</span>
+                        <span class="theme-toggle-label">2. Ekran</span>
+                    </button>
                     <button id="pos-mode-toggle" class="theme-toggle" title="Dokunmatik Kasa Modu">
                         <span class="material-symbols-rounded">tablet_mac</span>
+                        <span class="theme-toggle-label">Kasa</span>
+                    </button>
+                    <button id="shortcuts-guide-btn" class="theme-toggle" title="Klavye Kısayolları (F9)">
+                        <span class="material-symbols-rounded">keyboard_command_key</span>
+                        <span class="theme-toggle-label">Kısayol</span>
+                    </button>
+                    <button id="btn-toggle-virtual-keyboard" class="theme-toggle" title="Sanal Dokunmatik Klavye">
+                        <span class="material-symbols-rounded">keyboard</span>
+                        <span class="theme-toggle-label">Klavye</span>
                     </button>
                     <button id="theme-toggle" class="theme-toggle" title="Temayı Değiştir">
                         <span class="material-symbols-rounded">dark_mode</span>
+                        <span class="theme-toggle-label">Tema</span>
                     </button>
                     <div class="notification-wrapper">
                         <button id="notification-btn" class="theme-toggle" title="Bildirimler">
                             <span class="material-symbols-rounded">notifications</span>
+                            <span class="theme-toggle-label">Duyuru</span>
                             <span id="notif-badge" class="badge-count" style="display: none;">0</span>
                         </button>
                         <div id="notification-dropdown" class="notification-dropdown">
@@ -98,8 +111,8 @@
                         </div>
                     </div>
                     <div class="status-indicators" style="display: flex; align-items: center; gap: 8px;">
-                        <button id="cashier-switch-header-btn" class="cashier-switch-btn" title="Kasiyer Değiştir">
-                            <span class="material-symbols-rounded" style="font-size: 16px; color: var(--primary-color);">badge</span>
+                        <button id="cashier-switch-header-btn" class="cashier-switch-btn" title="Oturumu Kapat / Çıkış Yap">
+                            <span class="material-symbols-rounded" style="font-size: 16px; color: var(--danger);">logout</span>
                             <span id="active-cashier-name" style="max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Kasiyer</span>
                         </button>
                         <div class="date-time" style="font-family: 'Outfit', 'Inter', monospace; font-variant-numeric: tabular-nums; font-weight: 600; font-size: 13px; color: var(--text-main); background: var(--surface-light); padding: 4px 8px; border-radius: 8px; display: flex; align-items: center; gap: 6px; border: var(--border-style); height: 32px; box-sizing: border-box;">
@@ -119,6 +132,25 @@
                             <span class="material-symbols-rounded">barcode_scanner</span>
                             <input type="text" id="barcode-input" placeholder="Barkod okutun veya ürün ismiyle arayın..." autofocus autocomplete="off" style="padding-right: 40px; flex: 1;">
                             <span id="clear-barcode-btn" class="material-symbols-rounded" style="position: absolute; right: 12px; cursor: pointer; color: var(--text-muted); font-size: 18px; display: none;">close</span>
+                        </div>
+                    </div>
+
+                    <!-- Canlı Masaüstü Terazi Şeridi -->
+                    <div id="live-scale-strip" class="live-scale-strip">
+                        <div class="scale-info-left">
+                            <span class="material-symbols-rounded scale-icon">scale</span>
+                            <span class="scale-label">TERAZİ:</span>
+                            <span id="scale-weight-val" class="scale-weight-display">0.000 kg</span>
+                            <span id="scale-stable-badge" class="scale-badge unstable">KARARSIZ</span>
+                            <button type="button" id="btn-scale-quick-weigh" class="btn-scale-action primary-scale-btn" title="Canlı Terazi Ağırlığını Anında Al (F8)">
+                                <span class="material-symbols-rounded" style="font-size:15px;">balance</span> Ağırlık Al (TART)
+                            </button>
+                        </div>
+                        <div class="scale-info-right">
+                            <span id="scale-status-badge" class="scale-status-text" title="Terazi Bağlantı Durumu">Pasif</span>
+                            <button type="button" id="btn-scale-manual-entry" class="btn-scale-action" title="Elle Gramaj/Ağırlık Gir">
+                                <span class="material-symbols-rounded" style="font-size:14px;">edit_note</span> Elle Gir
+                            </button>
                         </div>
                     </div>
                     <button id="toggle-quick-items" class="btn-secondary" title="Hızlı Satışı Aç/Kapat" style="position: fixed; right: 20px; top: 100px; width: 40px; height: 40px; border-radius: 50%; padding: 0; z-index: 99; box-shadow: var(--shadow); border: 1px solid var(--primary-color);">
@@ -147,8 +179,32 @@
                                 <span id="subtotal" style="font-weight: 600; color: var(--text-main);">0.00 ₺</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; align-items: center; color: var(--text-muted); font-size: 14px;">
-                                <span id="tax-label">KDV (%18)</span>
+                                <span id="tax-label">KDV Toplamı</span>
                                 <span id="tax" style="font-weight: 600; color: var(--text-main);">0.00 ₺</span>
+                            </div>
+                            <!-- İndirim Satırı -->
+                            <div id="discount-row" style="display: none; justify-content: space-between; align-items: center; color: #f59e0b; font-size: 13px; font-weight: 700; background: rgba(245,158,11,0.07); border-radius: 8px; padding: 4px 8px;">
+                                <span id="discount-row-label">İndirim</span>
+                                <div style="display: flex; align-items: center; gap: 6px;">
+                                    <span id="discount-amount-display">-0.00 ₺</span>
+                                    <button id="clear-discount-btn" title="İndirimi Kaldır" style="background: none; border: none; color: var(--danger); cursor: pointer; display: flex; align-items: center; padding: 0;">
+                                        <span class="material-symbols-rounded" style="font-size: 15px;">close</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <!-- İndirim Uygulama Alanı -->
+                            <div id="discount-input-area" style="background: var(--bg-color); border-radius: 10px; padding: 8px; border: 1px dashed var(--border-color); margin-top: 2px;">
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: 600; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.3px;">İndirim / Kupon Uygula</div>
+                                <div style="display: flex; gap: 5px; align-items: center;">
+                                    <select id="discount-type" style="padding: 5px 4px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--surface-color); color: var(--text-main); font-size: 12px; font-weight: 600; cursor: pointer; outline: none; flex-shrink: 0;">
+                                        <option value="amount">₺ Tutar</option>
+                                        <option value="percent">% Yüzde</option>
+                                    </select>
+                                    <input type="number" id="discount-value" placeholder="0" min="0" step="0.01" style="flex: 1; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--surface-color); color: var(--text-main); font-size: 13px; font-weight: 700; outline: none; width: 100%; box-sizing: border-box;">
+                                    <button id="apply-discount-btn" style="padding: 5px 10px; border-radius: 7px; border: none; background: rgba(245,158,11,0.15); color: #f59e0b; font-size: 12px; font-weight: 700; cursor: pointer; flex-shrink: 0; white-space: nowrap; transition: all 0.2s;">
+                                        <span class="material-symbols-rounded" style="font-size: 14px; vertical-align: middle;">check</span> Uygula
+                                    </button>
+                                </div>
                             </div>
                         </div>
                         
@@ -157,6 +213,10 @@
                             <h2 id="total-amount" style="color: white; margin: 4px 0 0; font-size: 36px; font-weight: 800; letter-spacing: -1px; line-height: 1;">0.00 ₺</h2>
                         </div>
                     </div>
+                    <button id="finalize-sale" style="width: 100%; height: 52px; border-radius: 14px; border: none; background: #10b981; color: white; font-size: 16px; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; transition: all 0.2s; box-shadow: 0 6px 15px rgba(16, 185, 129, 0.2); margin-top: 6px;">
+                        <span class="material-symbols-rounded" style="font-size: 24px;">check_circle</span>
+                        ÖDEME AL (F10)
+                    </button>
 
                     <!-- Dokunmatik Numpad (Dokunmatik modda gösterilir) -->
                     <div class="touch-numpad" style="display: none;">
@@ -210,7 +270,7 @@
                                     <button id="clear-cash-btn" title="Temizle" style="position: absolute; left: 8px; background: none; border: none; color: var(--danger); cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0;">
                                         <span class="material-symbols-rounded" style="font-size: 16px;">backspace</span>
                                     </button>
-                                    <input type="number" id="cash-received" placeholder="0.00" style="width: 120px; padding: 8px 25px 8px 25px; border-radius: 8px; border: 2px solid var(--border-color); background: var(--surface-color); color: var(--text-main); text-align: right; font-weight: 700; font-size: 14px; outline: none;">
+                                    <input type="number" id="cash-received" placeholder="0.00" style="width: 120px; padding: 8px 25px 8px 10px; border-radius: 8px; border: 2px solid var(--border-color); background: var(--surface-color); color: var(--text-main); text-align: right; font-weight: 700; font-size: 14px; outline: none;">
                                     <span style="position: absolute; right: 10px; font-size: 12px; color: var(--text-muted); font-weight: 600;">₺</span>
                                 </div>
                             </div>
@@ -233,25 +293,7 @@
                                 <span id="change-amount" style="font-size: 18px; font-weight: 800; color: #f59e0b;">0.00 ₺</span>
                             </div>
                          </div>
-  
-                         <!-- Nakit+POS Bölüşüm Hesaplayıcı -->
-                         <div id="mixed-payment-calculator" style="display: none; background: var(--bg-color); padding: 10px; border-radius: 12px; margin-bottom: 10px; border: 1px dashed var(--border-color);">
-                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                                <span style="font-size: 12px; color: var(--text-muted); font-weight: 600;">NAKİT KISMI</span>
-                                <div style="position: relative; display: flex; align-items: center;">
-                                    <input type="number" id="mixed-cash-amount" placeholder="0.00" style="width: 120px; padding: 8px 25px 8px 10px; border-radius: 8px; border: 2px solid var(--border-color); background: var(--surface-color); color: var(--text-main); text-align: right; font-weight: 700; font-size: 14px; outline: none;">
-                                    <span style="position: absolute; right: 10px; font-size: 12px; color: var(--text-muted); font-weight: 600;">₺</span>
-                                </div>
-                            </div>
-                            <div style="display: flex; justify-content: space-between; align-items: center;">
-                                <span style="font-size: 12px; color: var(--text-muted); font-weight: 600;">POS KISMI</span>
-                                <div style="position: relative; display: flex; align-items: center;">
-                                    <input type="number" id="mixed-pos-amount" placeholder="0.00" style="width: 120px; padding: 8px 25px 8px 10px; border-radius: 8px; border: 2px solid var(--border-color); background: var(--surface-color); color: var(--text-main); text-align: right; font-weight: 700; font-size: 14px; outline: none;">
-                                    <span style="position: absolute; right: 10px; font-size: 12px; color: var(--text-muted); font-weight: 600;">₺</span>
-                                </div>
-                            </div>
-                         </div>
-
+                         
                          <!-- Veresiye Müşteri Seçici -->
                          <div id="veresiye-customer-selector" style="display: none; background: var(--bg-color); padding: 10px; border-radius: 12px; margin-bottom: 10px; border: 1px dashed var(--border-color); position: relative; z-index: 10;">
                             <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 6px;">
@@ -271,34 +313,49 @@
                                     <span class="material-symbols-rounded" style="font-size: 16px;">close</span>
                                 </button>
                             </div>
+                         </div> 
+                         <!-- Nakit+POS Bölüşüm Hesaplayıcı -->
+                         <div id="mixed-payment-calculator" style="display: none; background: var(--bg-color); padding: 10px; border-radius: 12px; margin-bottom: 10px; border: 1px dashed var(--border-color);">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                                <span style="font-size: 12px; color: var(--text-muted); font-weight: 600;">NAKİT KISMI</span>
+                                <div style="position: relative; display: flex; align-items: center;">
+                                    <input type="number" id="mixed-cash-amount" placeholder="0.00" style="width: 120px; padding: 8px 25px 8px 10px; border-radius: 8px; border: 2px solid var(--border-color); background: var(--surface-color); color: var(--text-main); text-align: right; font-weight: 700; font-size: 14px; outline: none;">
+                                    <span style="position: absolute; right: 10px; font-size: 12px; color: var(--text-muted); font-weight: 600;">₺</span>
+                                </div>
+                            </div>
+                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                                <span style="font-size: 12px; color: var(--text-muted); font-weight: 600;">POS KISMI</span>
+                                <div style="position: relative; display: flex; align-items: center;">
+                                    <input type="number" id="mixed-pos-amount" placeholder="0.00" style="width: 120px; padding: 8px 25px 8px 10px; border-radius: 8px; border: 2px solid var(--border-color); background: var(--surface-color); color: var(--text-main); text-align: right; font-weight: 700; font-size: 14px; outline: none;">
+                                    <span style="position: absolute; right: 10px; font-size: 12px; color: var(--text-muted); font-weight: 600;">₺</span>
+                                </div>
+                            </div>
                          </div>
-  
-                         <button id="finalize-sale" style="width: 100%; height: 52px; border-radius: 14px; border: none; background: #10b981; color: white; font-size: 16px; font-weight: 800; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; transition: all 0.2s; box-shadow: 0 6px 15px rgba(16, 185, 129, 0.2);">
-                            <span class="material-symbols-rounded" style="font-size: 24px;">check_circle</span>
-                            ODEME AL (F10)
-                         </button>
-                         <button id="clear-cart" style="width: 100%; background: transparent; border: 1px solid var(--border-color); color: var(--text-muted); padding: 8px; border-radius: 10px; margin-top: 6px; cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px;">
-                            <span class="material-symbols-rounded" style="font-size: 16px;">delete_sweep</span>
-                            Sepeti Temizle
-                         </button>
 
-                         <!-- Satış Bekletme Butonları -->
-                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px;">
-                             <button id="suspend-cart-btn" style="background: rgba(99, 102, 241, 0.1); border: 1px solid var(--accent-color); color: var(--accent-color); padding: 8px; border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 4px; height: 34px;">
-                                 <span class="material-symbols-rounded" style="font-size: 16px;">pause_circle</span>
-                                 Beklet (F2)
+                         <!-- İşlem Butonları (Beklet, Bekleyenler, Fiyat Gör, Sepeti Temizle) -->
+                         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px;">
+                             <button class="action-card-btn" id="suspend-cart-btn" style="padding: 6px 2px; border-radius: 10px; border: 1px solid var(--accent-color); background: rgba(99, 102, 241, 0.1); color: var(--accent-color); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer; transition: all 0.2s;">
+                                 <span class="material-symbols-rounded" style="font-size: 18px;">pause_circle</span>
+                                 <span class="action-btn-label" style="font-size: 9.5px; font-weight: 700; white-space: nowrap;">BEKLET (F2)</span>
                              </button>
-                             <button id="view-suspended-btn" style="background: rgba(245, 158, 11, 0.1); border: 1px solid #f59e0b; color: #f59e0b; padding: 8px; border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 4px; height: 34px; position: relative;">
-                                 <span class="material-symbols-rounded" style="font-size: 16px;">receipt_long</span>
-                                 Bekleyenler
+                             
+                             <button class="action-card-btn" id="view-suspended-btn" style="padding: 6px 2px; border-radius: 10px; border: 1px solid #f59e0b; background: rgba(245, 158, 11, 0.1); color: #f59e0b; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer; transition: all 0.2s; position: relative;">
+                                 <span class="material-symbols-rounded" style="font-size: 18px;">receipt_long</span>
+                                 <span class="action-btn-label" style="font-size: 7.5px; font-weight: 700; white-space: nowrap;">BEKLEYENLER</span>
                                  <span id="suspended-badge" class="suspended-badge" style="display:none;">0</span>
+                             </button>
+
+                             <button class="btn btn-secondary action-card-btn" id="price-check-btn" style="padding: 6px 2px; border-radius: 10px; border: 1px solid var(--primary-color); background: rgba(16, 185, 129, 0.1); color: var(--primary-color); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer; transition: all 0.2s;">
+                                 <span class="material-symbols-rounded" style="font-size: 18px;">search_check</span>
+                                 <span class="action-btn-label" style="font-size: 9.5px; font-weight: 700; white-space: nowrap;">FİYAT GÖR (F1)</span>
+                             </button>
+
+                             <button class="action-card-btn" id="clear-cart" style="padding: 6px 2px; border-radius: 10px; border: 1px solid var(--danger); background: rgba(239, 68, 68, 0.1); color: var(--danger); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer; transition: all 0.2s;">
+                                 <span class="material-symbols-rounded" style="font-size: 18px;">delete_sweep</span>
+                                 <span class="action-btn-label" style="font-size: 9.5px; font-weight: 700; white-space: nowrap;">TEMİZLE</span>
                              </button>
                          </div>
                     </div>
-                    <button class="btn btn-secondary" id="price-check-btn" style="margin-top:6px; padding: 8px; border-radius: 10px; font-size: 13px; background-color: rgba(99, 102, 241, 0.1); color: var(--accent-color); border: 1px solid var(--accent-color);">
-                        <span class="material-symbols-rounded" style="font-size: 18px;">search_check</span>
-                        Fiyat Gör (F1)
-                    </button>
                 </div>
 
                 <!-- Quick Products (ON THE FAR RIGHT) -->
@@ -327,7 +384,16 @@
                                 <option value="yesterday">Dün</option>
                                 <option value="3days">Son 3 Gün</option>
                                 <option value="7days" selected>Son 7 Gün (1 Hafta)</option>
+                                <option value="month">Bu Ay</option>
+                                <option value="all">Tüm Zamanlar</option>
+                                <option value="custom">Özel Tarih Aralığı</option>
                             </select>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:4px; background:var(--surface-light); padding:2px 8px; border-radius:8px; border:var(--border-style);">
+                            <span style="font-size:12px; color:var(--text-muted); font-weight:600;">Tarih:</span>
+                            <input type="date" id="report-start-date" style="padding:3px 6px; background:var(--bg-color); border:1px solid var(--border-color); color:var(--text-main); font-family:inherit; font-size:12px; border-radius:6px; outline:none; cursor:pointer;">
+                            <span style="font-size:12px; color:var(--text-muted); font-weight:600;">-</span>
+                            <input type="date" id="report-end-date" style="padding:3px 6px; background:var(--bg-color); border:1px solid var(--border-color); color:var(--text-main); font-family:inherit; font-size:12px; border-radius:6px; outline:none; cursor:pointer;">
                         </div>
                         <div style="display:flex; align-items:center; gap:6px; background:var(--surface-light); padding:2px 8px; border-radius:8px; border:var(--border-style);">
                             <span class="material-symbols-rounded" style="font-size:16px; color:var(--accent-color);">badge</span>
@@ -348,15 +414,26 @@
                         <button id="export-reports-btn" class="btn btn-secondary" style="padding:4px 10px; font-size:13px; background:var(--bg-color); color:#f9e2af; border:1px solid #f9e2af;">
                             <span class="material-symbols-rounded" style="font-size:16px;">receipt_long</span> Excel'e Aktar
                         </button>
+                        <button id="print-end-of-day-btn" class="btn btn-secondary" style="padding:4px 10px; font-size:13px; background:var(--bg-color); color:var(--primary-color); border:1px solid var(--primary-color);">
+                            <span class="material-symbols-rounded" style="font-size:16px;">print</span> Gün Sonu Yazdır
+                        </button>
                         <div id="report-date" style="font-size:12px; color:var(--text-muted); font-weight:500;">Son 7 Gün</div>
                     </div>
                 </div>
 
                 <!-- Özet Kartları -->
-                <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; margin-bottom:6px;">
+                <div style="display:grid; grid-template-columns: repeat(5, 1fr); gap:6px; margin-bottom:6px;">
                     <div class="pricing-card" style="padding:8px 10px; border-radius:8px; background:var(--surface-color); border:var(--border-style);">
-                        <p style="font-size:12px; color:var(--text-muted); margin-bottom:2px;">Günlük Toplam Ciro</p>
+                        <p style="font-size:12px; color:var(--text-muted); margin-bottom:2px;">Toplam Ciro</p>
                         <h2 id="report-total-sales" style="font-size:24px; color:var(--primary-color); font-weight:700;">0.00 ₺</h2>
+                    </div>
+                    <div class="pricing-card" style="padding:8px 10px; border-radius:8px; background:var(--surface-color); border:var(--border-style);">
+                        <p style="font-size:12px; color:var(--text-muted); margin-bottom:2px;">Toplam Kar</p>
+                        <h2 id="report-total-profit" style="font-size:24px; color:#10b981; font-weight:700;">0.00 ₺</h2>
+                    </div>
+                    <div class="pricing-card" style="padding:8px 10px; border-radius:8px; background:var(--surface-color); border:var(--border-style);">
+                        <p style="font-size:12px; color:var(--text-muted); margin-bottom:2px;">Toplam KDV</p>
+                        <h2 id="report-total-kdv" style="font-size:24px; color:var(--accent-color); font-weight:700;">0.00 ₺</h2>
                     </div>
                     <div class="pricing-card" style="padding:8px 10px; border-radius:8px; background:var(--surface-color); border:var(--border-style);">
                         <p style="font-size:12px; color:var(--text-muted); margin-bottom:2px;">Toplam Fiş Sayısı</p>
@@ -368,24 +445,87 @@
                     </div>
                 </div>
 
-                <!-- İşlem Listesi -->
-                <div class="cart-card" style="padding:0; flex:1; overflow:hidden;">
-                    <div class="table-container">
-                        <table class="product-table">
-                            <thead>
-                                <tr>
-                                    <th>Saat</th>
-                                    <th>İşlem No</th>
-                                    <th>Kasiyer</th>
-                                    <th>Ürün Çeşidi</th>
-                                    <th>Toplam Tutar</th>
-                                    <th>İncele</th>
-                                </tr>
-                            </thead>
-                            <tbody id="report-sales-list">
-                                <!-- Satışlar buraya gelecek -->
-                            </tbody>
-                        </table>
+                <!-- Ödeme Türleri Dağılım Kartları -->
+                <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; margin-bottom:6px;">
+                    <div class="pricing-card" style="padding:8px 10px; border-radius:8px; background:var(--surface-color); border:var(--border-style); display:flex; flex-direction:column; justify-content:center;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:2px;">
+                            <p style="font-size:12px; color:var(--text-muted); margin:0; font-weight:600;">Nakit Tahsilat</p>
+                            <span class="material-symbols-rounded" style="font-size:18px; color:#22c55e;">payments</span>
+                        </div>
+                        <h2 id="report-nakit-total" style="font-size:22px; color:#22c55e; font-weight:700; margin:0;">0.00 ₺</h2>
+                    </div>
+                    <div class="pricing-card" style="padding:8px 10px; border-radius:8px; background:var(--surface-color); border:var(--border-style); display:flex; flex-direction:column; justify-content:center;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:2px;">
+                            <p style="font-size:12px; color:var(--text-muted); margin:0; font-weight:600;">Kart / POS Tahsilat</p>
+                            <span class="material-symbols-rounded" style="font-size:18px; color:#3b82f6;">credit_card</span>
+                        </div>
+                        <h2 id="report-kart-total" style="font-size:22px; color:#3b82f6; font-weight:700; margin:0;">0.00 ₺</h2>
+                    </div>
+                    <div class="pricing-card" style="padding:8px 10px; border-radius:8px; background:var(--surface-color); border:var(--border-style); display:flex; flex-direction:column; justify-content:center;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:2px;">
+                            <p style="font-size:12px; color:var(--text-muted); margin:0; font-weight:600;">Veresiye Satış</p>
+                            <span class="material-symbols-rounded" style="font-size:18px; color:#f59e0b;">account_balance_wallet</span>
+                        </div>
+                        <h2 id="report-veresiye-total" style="font-size:22px; color:#f59e0b; font-weight:700; margin:0;">0.00 ₺</h2>
+                    </div>
+                </div>
+
+                <!-- Satış Grafiği Paneli -->
+                <div class="cart-card" id="report-chart-container" style="padding: 12px; margin-bottom: 6px; display: flex; flex-direction: column; gap: 4px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
+                            <span class="material-symbols-rounded" style="color: var(--primary-color); font-size: 18px;">bar_chart</span>
+                            Satış ve Kar Grafiği
+                        </h3>
+                    </div>
+                    <div class="report-chart-wrapper" style="height: 220px; width: 100%; position: relative;">
+                        <canvas id="salesChart"></canvas>
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 2fr 1.2fr; gap: 6px; flex: 1; overflow: hidden;">
+                    <!-- İşlem Listesi -->
+                    <div class="cart-card" style="padding:0; display:flex; flex-direction:column; overflow:hidden;">
+                        <h3 style="padding:8px 12px; margin:0; font-size:13px; border-bottom:1px solid var(--border-style); color:var(--text-main); display:flex; align-items:center; gap:6px;">
+                            <span class="material-symbols-rounded" style="font-size:16px; color:var(--accent-color);">list_alt</span> İşlem Listesi
+                        </h3>
+                        <div class="table-container" style="flex:1;">
+                            <table class="product-table">
+                                <thead>
+                                    <tr>
+                                        <th>Saat</th>
+                                        <th>İşlem No</th>
+                                        <th>Kasiyer</th>
+                                        <th>Tutar</th>
+                                        <th>Kar</th>
+                                        <th>İncele</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="report-sales-list">
+                                    <!-- Satışlar buraya gelecek -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                    
+                    <!-- Çok Satanlar Listesi -->
+                    <div class="cart-card" style="padding:0; display:flex; flex-direction:column; overflow:hidden;">
+                        <h3 style="padding:8px 12px; margin:0; font-size:13px; border-bottom:1px solid var(--border-style); color:var(--text-main); display:flex; align-items:center; gap:6px;">
+                            <span class="material-symbols-rounded" style="font-size:16px; color:#f59e0b;">star</span> Çok Satan Ürünler
+                        </h3>
+                        <div class="table-container" style="flex:1;">
+                            <table class="product-table">
+                                <thead>
+                                    <tr>
+                                        <th>Ürün Adı</th>
+                                        <th style="text-align:right;">Adet</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="report-top-products-list">
+                                    <!-- Çok satanlar buraya gelecek -->
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 </div>
             </section>
@@ -578,8 +718,11 @@
             <!-- INVENTORY VIEW -->
             <section id="inventory-view" class="view-container">
                 <div class="inventory-header">
-                    <h2>Ürün Yönetimi</h2>
+                    <h2>Stok Yönetimi</h2>
                     <div style="display:flex; gap:8px; align-items:center;">
+                        <button id="inventory-count-btn" class="btn btn-primary" style="padding:6px 12px; font-size:13px; background:var(--accent-color); color:#fff; border:none; display:flex; align-items:center; gap:4px;">
+                            <span class="material-symbols-rounded" style="font-size: 16px;">rule</span> Sayım Modu
+                        </button>
                         <div class="search-bar" style="width: 240px; padding: 6px 12px; font-size: 13px; background: var(--surface-light); position:relative;">
                             <span class="material-symbols-rounded" style="font-size: 16px;">search</span>
                             <input type="text" id="inventory-search" placeholder="Hızlı ürün ara..." style="font-size: 13px;">
@@ -716,7 +859,8 @@
                                     <th class="sortable" data-sort="unit">Birim <span class="material-symbols-rounded" style="font-size:14px; vertical-align:middle;">unfold_more</span></th>
                                     <th>KDV</th>
                                     <th class="sortable" data-sort="category">Kategori <span class="material-symbols-rounded" style="font-size:14px; vertical-align:middle;">unfold_more</span></th>
-                                    <th class="sortable" data-sort="price">Fiyat <span class="material-symbols-rounded" style="font-size:14px; vertical-align:middle;">unfold_more</span></th>
+                                    <th class="sortable" data-sort="buyPrice">Alış Fiyatı <span class="material-symbols-rounded" style="font-size:14px; vertical-align:middle;">unfold_more</span></th>
+                                    <th class="sortable" data-sort="price">Satış Fiyatı <span class="material-symbols-rounded" style="font-size:14px; vertical-align:middle;">unfold_more</span></th>
                                     <th>İşlemler</th>
                                 </tr>
                             </thead>
@@ -812,6 +956,18 @@
                         <span style="align-self: flex-end; font-size: 12px; color: #f43f5e; font-weight: 600; display: flex; align-items: center; gap: 4px; margin-top: auto;">Yönet <span class="material-symbols-rounded" style="font-size: 16px;">chevron_right</span></span>
                     </div>
 
+                    <!-- Müşteri Ekranı (2. Ekran) Ayarları Butonu -->
+                    <div class="settings-menu-card" data-target="settings-group-customer-display">
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <div style="width: 48px; height: 48px; border-radius: 10px; background: rgba(236, 72, 153, 0.1); color: #ec4899; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+                                <span class="material-symbols-rounded" style="font-size: 28px;">desktop_windows</span>
+                            </div>
+                            <h3 style="margin: 0; font-size: 16px; font-weight: 600; color: var(--text-main);">Müşteri Ekranı</h3>
+                        </div>
+                        <p style="margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.4;">2. Ekran'da gösterilecek hoş geldiniz/teşekkür mesajlarını ve arayüz renklerini özelleştirin.</p>
+                        <span style="align-self: flex-end; font-size: 12px; color: #ec4899; font-weight: 600; display: flex; align-items: center; gap: 4px; margin-top: auto;">Yönet <span class="material-symbols-rounded" style="font-size: 16px;">chevron_right</span></span>
+                    </div>
+
                     <!-- Yedekleme & Veri Yönetimi Butonu -->
                     <div class="settings-menu-card" data-target="settings-group-backup">
                         <div style="display: flex; align-items: center; gap: 12px;">
@@ -823,12 +979,36 @@
                         <p style="margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.4;">Anlık veritabanı yedeği oluşturma, dosyadan yedek geri yükleme ve geçmiş otomatik yedek dosyalarının listesi.</p>
                         <span style="align-self: flex-end; font-size: 12px; color: #3b82f6; font-weight: 600; display: flex; align-items: center; gap: 4px; margin-top: auto;">Yönet <span class="material-symbols-rounded" style="font-size: 16px;">chevron_right</span></span>
                     </div>
+
+                    <!-- Yazdırma Tercihleri Butonu -->
+                    <div class="settings-menu-card" data-target="settings-group-printing">
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <div style="width: 48px; height: 48px; border-radius: 10px; background: rgba(16, 185, 129, 0.1); color: #10b981; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+                                <span class="material-symbols-rounded" style="font-size: 28px;">print</span>
+                            </div>
+                            <h3 style="margin: 0; font-size: 16px; font-weight: 600; color: var(--text-main);">Yazdırma Tercihleri</h3>
+                        </div>
+                        <p style="margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.4;">Fiş yazıcısı seçimi, sayfa boyutları (58mm/80mm/A4), fiş tasarımı ve gösterilecek detayların ayarlanması.</p>
+                        <span style="align-self: flex-end; font-size: 12px; color: #10b981; font-weight: 600; display: flex; align-items: center; gap: 4px; margin-top: auto;">Yönet <span class="material-symbols-rounded" style="font-size: 16px;">chevron_right</span></span>
+                    </div>
+
+                    <!-- Mobil Senkronizasyon & Cihaz Yönetimi Butonu -->
+                    <div class="settings-menu-card" data-target="settings-group-mobile">
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <div style="width: 48px; height: 48px; border-radius: 10px; background: rgba(99, 102, 241, 0.1); color: var(--accent-color); display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+                                <span class="material-symbols-rounded" style="font-size: 28px;">phonelink_setup</span>
+                            </div>
+                            <h3 style="margin: 0; font-size: 16px; font-weight: 600; color: var(--text-main);">Mobil Senkronizasyon</h3>
+                        </div>
+                        <p style="margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.4;">Ağ IP adresi, QR kod ile hızlı eşleştirme, bağlı cihaz listesi, cihaz isimlendirme, bağlantı kesme ve engelleme ayarları.</p>
+                        <span style="align-self: flex-end; font-size: 12px; color: var(--accent-color); font-weight: 600; display: flex; align-items: center; gap: 4px; margin-top: auto;">Yönet <span class="material-symbols-rounded" style="font-size: 16px;">chevron_right</span></span>
+                    </div>
                     
                     <!-- Main Menu Footer -->
                     <div style="grid-column: 1 / -1; margin-top: 16px; padding-top: 10px; border-top: 1px dashed var(--border-style); display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-muted); flex-wrap: wrap; gap: 6px;">
                         <div></div>
                         <div style="text-align: right;">
-                            <strong>E-posta:</strong> dejayvebs@gmail.com | <strong>Sürüm:</strong> <span style="color: var(--primary-color); font-weight: 700;">v2.7.5</span>
+                            <strong>E-posta:</strong> dejayvebs@gmail.com | <strong>Sürüm:</strong> <span style="color: var(--primary-color); font-weight: 700;">v2.9.8</span>
                         </div>
                     </div>
                 </div>
@@ -854,60 +1034,45 @@
                         </div>
                         
                         <div class="form-group" style="margin-bottom: 6px;">
+                            <label style="display:block; margin-bottom:2px; font-weight:500; font-size:12px;">Vergi Dairesi</label>
+                            <input type="text" id="settings-tax-office" placeholder="Örn: Kadıköy V.D." style="width:100%; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px;">
+                        </div>
+                        <div class="form-group" style="margin-bottom: 6px;">
+                            <label style="display:block; margin-bottom:2px; font-weight:500; font-size:12px;">Vergi No / T.C. Kimlik No</label>
+                            <input type="text" id="settings-tax-number" placeholder="Örn: 1234567890" style="width:100%; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px;">
+                        </div>
+
+                        <div class="form-group" style="margin-bottom: 6px;">
+                            <label style="display:block; margin-bottom:2px; font-weight:500; font-size:12px;">Kasa No / Sicil No</label>
+                            <input type="text" id="settings-register-no" placeholder="Örn: Kasa 1" style="width:100%; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px;">
+                        </div>
+
+                        <div class="form-group" style="margin-bottom: 6px;">
                             <label style="display:block; margin-bottom:2px; font-weight:500; font-size:12px;">Varsayılan KDV Oranı</label>
                             <select id="settings-kdv-rate" style="width:100%; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px;">
                                 <option value="0">%0</option>
                                 <option value="1">%1</option>
-                                <option value="8">%8</option>
                                 <option value="10">%10</option>
-                                <option value="18">%18 (Genel)</option>
-                                <option value="20">%20</option>
+                                <option value="20" selected>%20 (Genel)</option>
                             </select>
-                        </div>
- 
-                        <div class="form-group" style="margin-bottom: 6px;">
-                            <label style="display:block; margin-bottom:2px; font-weight:500; font-size:12px;">Otomatik Yedekleme Sıklığı</label>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <select id="settings-backup-interval" style="flex: 1; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px;">
-                                    <option value="none">Devre Dışı</option>
-                                    <option value="1">Her Saat</option>
-                                    <option value="6">Her 6 Saat</option>
-                                    <option value="24">Günlük</option>
-                                    <option value="168">Haftalık</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        <div class="form-group" style="margin-bottom: 6px;">
-                            <label style="display:block; margin-bottom:2px; font-weight:500; font-size:12px;">Yedekleme Klasörü</label>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <input type="text" id="settings-backup-path" readonly placeholder="Varsayılan Klasör (backups)" style="flex: 1; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; cursor:not-allowed;">
-                                <button type="button" id="btn-select-backup-path" class="primary-btn" style="padding: 6px 12px; border-radius: 8px; font-size: 13px; white-space: nowrap; display:flex; align-items:center; gap:4px;">
-                                    <span class="material-symbols-rounded" style="font-size:16px;">folder_open</span> Seç
-                                </button>
-                            </div>
                         </div>
  
                         <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-top:4px; margin-bottom:4px; background:rgba(255,255,255,0.02); padding:6px; border-radius:8px; border:var(--border-style); grid-column: span 2;">
                             <input type="checkbox" id="settings-auto-print" style="width: 15px; height: 15px; cursor: pointer;">
                             <label for="settings-auto-print" style="cursor: pointer; font-weight: 600; font-size: 12px; color: var(--text-main);">Satış Sonrası Fiş Yazdırma Penceresini Aç</label>
                         </div>
+                        
+                        <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-top:4px; margin-bottom:4px; background:rgba(255,255,255,0.02); padding:6px; border-radius:8px; border:var(--border-style); grid-column: span 2;">
+                            <input type="checkbox" id="settings-performance-mode" style="width: 15px; height: 15px; cursor: pointer;">
+                            <div style="display: flex; flex-direction: column;">
+                                <label for="settings-performance-mode" style="cursor: pointer; font-weight: 600; font-size: 12px; color: var(--text-main);">Performans Modu (Düşük Sistem)</label>
+                                <span style="font-size: 10px; color: var(--text-muted);">Eski bilgisayarlarda animasyonları, bulanıklık efektlerini (blur) ve gölgeleri kapatarak hızı artırır. Bildirimler animasyonsuz gösterilir.</span>
+                            </div>
+                        </div>
                     </div>
  
-                    <div id="sync-info-card" style="margin-top:6px; padding:6px 10px; border-radius:8px; background:rgba(99, 102, 241, 0.05); border:1px solid rgba(99, 102, 241, 0.1); display: flex; align-items: center; gap: 8px;">
-                        <div style="width:32px; height:32px; background:var(--accent-color); color:white; border-radius:6px; display:flex; align-items:center; justify-content:center; flex-shrink: 0;">
-                            <span class="material-symbols-rounded" style="font-size:20px;">phonelink_setup</span>
-                        </div>
-                        <div style="flex:1;">
-                            <h4 style="margin:0; font-size:13px; color:var(--text-main);">Mobil Senkronizasyon</h4>
-                            <p style="margin:2px 0 0; font-size:11px; color:var(--text-muted);">IP adresleri üzerinden bağlanın:</p>
-                        </div>
-                        <div style="text-align:right;">
-                            <div id="sync-server-address" style="font-family:monospace; font-size:14px; font-weight:700; color:var(--accent-color);">Yükleniyor...</div>
-                            <div style="font-size:10px; color:var(--text-muted); margin-top:1px;">Aynı Wi-Fi ağı gerekir</div>
-                        </div>
-                    </div>
-                    
+
+
                     <!-- Sürüm Kontrolü & Güncelleme Kartı -->
                     <div id="update-info-card" style="margin-top:6px; padding:6px 10px; border-radius:8px; background:rgba(16, 185, 129, 0.05); border:1px solid rgba(16, 185, 129, 0.1); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                         <div style="width:32px; height:32px; background:var(--primary-color); color:white; border-radius:6px; display:flex; align-items:center; justify-content:center; flex-shrink: 0;">
@@ -915,7 +1080,7 @@
                         </div>
                         <div style="flex:1; min-width: 150px;">
                             <h4 style="margin:0; font-size:13px; color:var(--text-main);">Yazılım Sürümü & Güncelleme</h4>
-                            <p style="margin:2px 0 0; font-size:11px; color:var(--text-muted);">Aktif Sürüm: <span id="current-version-text" style="font-weight: 700; color: var(--primary-color);">v2.7.5</span></p>
+                            <p style="margin:2px 0 0; font-size:11px; color:var(--text-muted);">Aktif Sürüm: <span id="current-version-text" style="font-weight: 700; color: var(--primary-color);">v2.9.8</span></p>
                         </div>
                         <div style="display:flex; align-items:center; gap:8px;">
                             <span id="update-status-text" style="font-size:11px; color:var(--text-muted);"></span>
@@ -935,6 +1100,26 @@
                             <div style="width: 100%; height: 6px; background: rgba(255,255,255,0.05); border-radius: 3px; overflow: hidden; border: var(--border-style);">
                                 <div id="update-progress-bar" style="width: 0%; height: 100%; background: var(--primary-color); border-radius: 3px; transition: width 0.1s ease;"></div>
                             </div>
+                        </div>
+                        <div id="update-release-notes" style="width: 100%; display: none; margin-top: 8px; padding: 8px; background: rgba(59, 130, 246, 0.05); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 8px; font-size: 11px; color: var(--text-main); max-height: 120px; overflow-y: auto;">
+                            <h4 style="margin: 0 0 4px 0; font-size: 11px; font-weight: 700; color: var(--primary-color);">Yenilikler:</h4>
+                            <div id="release-notes-content" style="line-height: 1.4;"></div>
+                        </div>
+                    </div>
+
+                    <!-- Programı Sıfırlama (Fabrika Ayarları) Kartı -->
+                    <div id="reset-system-card" style="margin-top:6px; padding:8px 10px; border-radius:8px; background:rgba(239, 68, 68, 0.05); border:1px solid rgba(239, 68, 68, 0.2); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <div style="width:32px; height:32px; background:var(--danger); color:white; border-radius:6px; display:flex; align-items:center; justify-content:center; flex-shrink: 0;">
+                            <span class="material-symbols-rounded" style="font-size:20px;">delete_forever</span>
+                        </div>
+                        <div style="flex:1; min-width: 180px;">
+                            <h4 style="margin:0; font-size:13px; color:var(--danger); font-weight:700;">Program Verilerini Sıfırla</h4>
+                            <p style="margin:2px 0 0; font-size:11px; color:var(--text-muted);">Tüm ürünler, satışlar, veresiyeler ve hareketler kalıcı olarak temizlenir.</p>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <button type="button" id="btn-reset-system" class="danger-btn" style="padding: 6px 12px; border-radius: 8px; font-size: 13px; white-space: nowrap; display:flex; align-items:center; gap:4px; background-color: var(--danger); cursor:pointer; border: none; color: white; font-weight:700;">
+                                <span class="material-symbols-rounded" style="font-size:16px;">cleaning_services</span> Sistemi Sıfırla
+                            </button>
                         </div>
                     </div>
                     
@@ -997,6 +1182,94 @@
                             <button type="button" id="add-new-scale-btn" class="btn btn-secondary" style="font-size:11px; padding:4px 10px; display:flex; align-items:center; gap:4px; height: 26px;">
                                 <span class="material-symbols-rounded" style="font-size:14px;">add</span> Yeni Terazi Ekle
                             </button>
+                        </div>
+
+                        <!-- Masaüstü / Kasa Terazisi Canlı Entegrasyonu Paneli -->
+                        <div style="background: rgba(16, 185, 129, 0.05); padding: 12px; border-radius: 10px; border: 1px solid var(--primary-color); margin-bottom: 12px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 10px;">
+                                <h4 style="margin:0; font-size: 13px; color: var(--primary-color); display:flex; align-items:center; gap:6px;">
+                                    <span class="material-symbols-rounded" style="font-size:18px;">monitor_weight</span>
+                                    Masaüstü / Kasa Terazisi Entegrasyonu (CAS ER/JR, TEM, Desis vb.)
+                                </h4>
+                                <label style="display:flex; align-items:center; gap:6px; font-size:12px; font-weight:700; cursor:pointer;">
+                                    <input type="checkbox" id="settings-checkout-scale-enabled" style="accent-color: var(--primary-color); width: 16px; height: 16px;">
+                                    Canlı Terazi Entegrasyonu Aktif
+                                </label>
+                            </div>
+
+                            <div id="checkout-scale-options-area" style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 10px;">
+                                <div class="form-group">
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Bağlantı Türü</label>
+                                    <select id="settings-checkout-scale-type" style="width:100%; padding:6px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                        <option value="serial">Seri Port (COM / USB-Serial)</option>
+                                        <option value="ip">TCP/IP (Ağ Terazisi)</option>
+                                        <option value="simulator">Terazi Simülatörü (Test)</option>
+                                    </select>
+                                </div>
+                                
+                                <div id="group-checkout-scale-com" class="form-group">
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Seri Port (COM)</label>
+                                    <div style="display:flex; gap:4px;">
+                                        <select id="settings-checkout-scale-com-select" style="flex:1; padding:6px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                            <option value="COM1">COM1</option>
+                                            <option value="COM2">COM2</option>
+                                            <option value="COM3">COM3</option>
+                                            <option value="COM4">COM4</option>
+                                        </select>
+                                        <button type="button" id="btn-refresh-com-ports" class="btn btn-secondary" title="COM Portları Yenile" style="padding:4px 8px;">
+                                            <span class="material-symbols-rounded" style="font-size:14px;">refresh</span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div id="group-checkout-scale-baud" class="form-group">
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Baud Rate (Hız)</label>
+                                    <select id="settings-checkout-scale-baud" style="width:100%; padding:6px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                        <option value="9600" selected>9600 bps (Varsayılan CAS/TEM)</option>
+                                        <option value="4800">4800 bps</option>
+                                        <option value="19200">19200 bps</option>
+                                        <option value="38400">38400 bps</option>
+                                    </select>
+                                </div>
+
+                                <div id="group-checkout-scale-model" class="form-group">
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Terazi Protokolü / Model</label>
+                                    <select id="settings-checkout-scale-model" style="width:100%; padding:6px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                        <option value="cas">CAS ER / JR / AP-1 (CAS ASCII)</option>
+                                        <option value="generic">Evrensel Jenerik ASCII (ST,GS,+...)</option>
+                                        <option value="tem">TEM / Desis / Dikomsan</option>
+                                        <option value="esit">Esit / Baster / Avery</option>
+                                    </select>
+                                </div>
+
+                                <div id="group-checkout-scale-ip" class="form-group" style="display:none;">
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">IP Adresi & Port</label>
+                                    <div style="display:flex; gap:4px;">
+                                        <input type="text" id="settings-checkout-scale-ip" placeholder="192.168.1.100" value="192.168.1.100" style="flex:2; padding:6px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                        <input type="number" id="settings-checkout-scale-port" placeholder="9100" value="9100" style="flex:1; padding:6px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                    </div>
+                                </div>
+
+                                <div id="group-checkout-scale-sim" class="form-group" style="display:none;">
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Simülatör Test Ağırlığı (Kg)</label>
+                                    <div style="display:flex; gap:4px;">
+                                        <input type="number" id="settings-sim-weight" step="0.05" min="0" placeholder="0.750" value="0.750" style="flex:1; padding:6px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                        <button type="button" id="btn-apply-sim-weight" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;">Gönder</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div style="display:flex; justify-content:space-between; align-items:center; background:var(--bg-color); padding: 8px 12px; border-radius:8px; border:var(--border-style);">
+                                <div style="display:flex; align-items:center; gap:8px;">
+                                    <span id="checkout-scale-live-status-icon" class="material-symbols-rounded" style="color:var(--text-muted); font-size:18px;">power_off</span>
+                                    <span id="checkout-scale-live-status-text" style="font-size:12px; font-weight:600; color:var(--text-muted);">Bağlantı Kapalı</span>
+                                </div>
+                                <div style="display:flex; gap:6px;">
+                                    <button type="button" id="btn-test-start-checkout-scale" class="btn btn-primary" style="font-size:11px; padding:5px 12px; background:var(--primary-color);">
+                                        <span class="material-symbols-rounded" style="font-size:14px; vertical-align:middle;">play_arrow</span> Başlat & Test Et
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                         
                         <div class="form-group" style="margin-bottom:10px;">
@@ -1194,21 +1467,25 @@
                         <div id="new-cashier-form" style="display:none; background:rgba(16, 185, 129, 0.05); padding:10px; border-radius:8px; border:1px dashed var(--primary-color); margin-bottom:10px; animation: slideIn 0.2s ease;">
                             <h4 style="margin:0 0 8px 0; font-size:12px; color:var(--primary-color); display:flex; align-items:center; gap:4px;">
                                 <span class="material-symbols-rounded" style="font-size:16px;">person_add</span>
-                                Yeni Kasiyer Tanımla
+                                Yeni Kullanıcı Tanımla
                             </h4>
-                            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+                            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8px; margin-bottom: 8px;">
                                 <div class="form-group">
-                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Kasiyer Adı</label>
-                                    <input type="text" id="new-cashier-name" placeholder="Örn: Ahmet" style="width:100%; padding:5px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">İsim Soyisim</label>
+                                    <input type="text" id="new-cashier-name" placeholder="Örn: Ahmet" style="width:100%; padding:5px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px; pointer-events: auto !important; user-select: auto !important;" autocomplete="off">
                                 </div>
                                 <div class="form-group">
-                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Şifre (4 Haneli PIN)</label>
-                                    <input type="password" id="new-cashier-pin" placeholder="Örn: 1234" maxlength="4" style="width:100%; padding:5px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px; letter-spacing: 4px;">
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Kullanıcı Adı</label>
+                                    <input type="text" id="new-cashier-pin" placeholder="Giriş için..." style="width:100%; padding:5px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px; pointer-events: auto !important; user-select: auto !important;" autocomplete="off">
                                 </div>
                                 <div class="form-group">
-                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Kasiyer Rolü</label>
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Şifre</label>
+                                    <input type="text" id="new-cashier-password" placeholder="Şifre belirleyin..." style="width:100%; padding:5px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px; pointer-events: auto !important; user-select: auto !important;" autocomplete="off">
+                                </div>
+                                <div class="form-group">
+                                    <label style="display:block; margin-bottom:2px; font-weight:500; font-size:11px;">Rolü</label>
                                     <select id="new-cashier-role" style="width:100%; padding:5px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px; cursor:pointer;">
-                                        <option value="cashier">Kasiyer</option>
+                                        <option value="cashier">Personel</option>
                                         <option value="admin">Yönetici</option>
                                     </select>
                                 </div>
@@ -1288,6 +1565,29 @@
                             <span class="material-symbols-rounded" style="font-size:18px;">database</span>
                             Yedekleme ve Veri Yönetimi
                         </h3>
+
+                        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:12px;">
+                            <div class="form-group">
+                                <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px;">Otomatik Yedekleme Sıklığı</label>
+                                <select id="settings-backup-interval" style="width:100%; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px;">
+                                    <option value="none">Devre Dışı</option>
+                                    <option value="1">Her Saat</option>
+                                    <option value="6">Her 6 Saat</option>
+                                    <option value="24">Günlük</option>
+                                    <option value="168">Haftalık</option>
+                                </select>
+                            </div>
+
+                            <div class="form-group">
+                                <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px;">Yedekleme Klasörü</label>
+                                <div style="display: flex; gap: 8px; align-items: center;">
+                                    <input type="text" id="settings-backup-path" readonly placeholder="Varsayılan Klasör (backups)" style="flex: 1; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; cursor:not-allowed;">
+                                    <button type="button" id="btn-select-backup-path" class="primary-btn" style="padding: 6px 12px; border-radius: 8px; font-size: 13px; white-space: nowrap; display:flex; align-items:center; gap:4px;">
+                                        <span class="material-symbols-rounded" style="font-size:16px;">folder_open</span> Seç
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
                         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:12px;">
                             <button type="button" id="run-backup-btn" class="btn btn-primary" style="font-size:13px; padding:8px; display:flex; align-items:center; justify-content:center; gap:6px; background-color: var(--primary-color);">
                                 <span class="material-symbols-rounded" style="font-size:16px;">backup</span> Hemen Yedekle
@@ -1302,6 +1602,335 @@
                         </div>
                     </div>
                     
+                    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px; border-top:1px solid var(--border-style); padding-top:12px;">
+                        <button class="btn btn-secondary btn-settings-group-back" style="padding:6px 14px; font-size:13px; border-radius:8px; display:flex; align-items:center; gap:4px;">
+                            <span class="material-symbols-rounded" style="font-size:16px;">arrow_back</span> Geri
+                        </button>
+                        <button class="btn btn-primary save-settings-btn-shared" style="padding:6px 16px; font-size:13px; border-radius:8px; display:flex; align-items:center; gap:4px;">
+                            <span class="material-symbols-rounded" style="font-size:16px;">save</span> Ayarları Kaydet
+                        </button>
+                    </div>
+                </div>
+                <!-- Müşteri Ekranı (2. Ekran) Ayarları Grubu -->
+                <div id="settings-group-customer-display" class="cart-card" style="display: none; padding: 12px; gap: 12px; max-width: 900px; margin: 0 auto; flex-direction: column;">
+                    <div>
+                        <h3 style="font-size:13px; margin-bottom:12px; color:#ec4899; display:flex; align-items:center; gap:6px;">
+                            <span class="material-symbols-rounded" style="font-size:18px;">desktop_windows</span>
+                            Müşteri Ekranı Ayarları
+                        </h3>
+                        
+                        <div style="display: flex; flex-direction: column; gap: 12px;">
+                            <div class="form-group">
+                                <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Hoş Geldiniz Mesajı</label>
+                                <input type="text" id="settings-customer-welcome" style="width:100%; padding:8px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none;" placeholder="Örn: Hoş Geldiniz">
+                            </div>
+                            
+                            <div class="form-group">
+                                <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Teşekkür Mesajı</label>
+                                <input type="text" id="settings-customer-thankyou" style="width:100%; padding:8px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none;" placeholder="Örn: Bizi Tercih Ettiğiniz İçin Teşekkür Ederiz">
+                            </div>
+
+                            <div class="form-group">
+                                <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Vurgu Rengi (Primary Color)</label>
+                                <div style="display: flex; gap: 10px; align-items: center;">
+                                    <input type="color" id="settings-customer-color" value="#10b981" style="width: 40px; height: 40px; border-radius: 8px; border: none; cursor: pointer; background: transparent; padding: 0;">
+                                    <span style="font-size: 11px; color: var(--text-muted);">Müşteri ekranında kullanılacak ana renk tonu (Örn: #10b981)</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px; border-top:1px solid var(--border-style); padding-top:12px;">
+                        <button class="btn btn-secondary btn-settings-group-back" style="padding:6px 14px; font-size:13px; border-radius:8px; display:flex; align-items:center; gap:4px;">
+                            <span class="material-symbols-rounded" style="font-size:16px;">arrow_back</span> Geri
+                        </button>
+                        <button class="btn btn-primary save-settings-btn-shared" style="padding:6px 16px; font-size:13px; border-radius:8px; display:flex; align-items:center; gap:4px; background-color: #ec4899;">
+                            <span class="material-symbols-rounded" style="font-size:16px;">save</span> Ayarları Kaydet
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Yazdırma Tercihleri Grubu -->
+                <div id="settings-group-printing" class="cart-card" style="display: none; padding: 16px; gap: 16px; max-width: 1000px; margin: 0 auto; flex-direction: column;">
+                    <div>
+                        <h3 style="font-size:13px; margin:0 0 12px 0; color:var(--primary-color); display:flex; align-items:center; gap:6px;">
+                            <span class="material-symbols-rounded" style="font-size:18px;">print</span>
+                            Yazdırma Tercihleri
+                        </h3>
+                        
+                        <div style="display: grid; grid-template-columns: 1fr 1.2fr; gap: 20px;">
+                            <!-- Sol Sütun: Ayarlar Formu -->
+                            <div style="display: flex; flex-direction: column; gap: 12px;">
+                                <div class="form-group">
+                                    <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Yazıcı Seçimi</label>
+                                    <select id="settings-print-printer" style="width:100%; padding:8px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none; cursor:pointer;">
+                                        <option value="">Varsayılan Yazıcı</option>
+                                    </select>
+                                </div>
+                                
+                                <div class="form-group">
+                                    <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Fiş Boyutu</label>
+                                    <select id="settings-print-size" style="width:100%; padding:8px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none; cursor:pointer;">
+                                        <option value="58mm">58mm Termal Fiş</option>
+                                        <option value="80mm" selected>80mm Termal Fiş</option>
+                                        <option value="A4">A4 Belge</option>
+                                    </select>
+                                </div>
+
+                                <div class="form-group">
+                                    <label style="display:block; margin-bottom:6px; font-weight:600; font-size:12px; color:var(--text-muted);">Fişte Gösterilecek Bilgiler</label>
+                                    <div style="display: flex; flex-direction: column; gap: 8px; background: rgba(0,0,0,0.15); padding: 10px; border-radius: 8px; border: var(--border-style);">
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-show-logo" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>Logo Göster</span>
+                                        </label>
+                                        <!-- Logo Yükleme Alanı -->
+                                        <div id="logo-upload-area" style="display: flex; flex-direction: column; gap: 6px; padding: 8px; background: rgba(0,0,0,0.1); border-radius: 8px; border: 1px dashed var(--border-color);">
+                                            <div style="display: flex; align-items: center; gap: 8px;">
+                                                <div id="logo-preview-container" style="width: 48px; height: 48px; border-radius: 8px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0;">
+                                                    <span id="logo-preview-emoji" class="material-symbols-rounded" style="font-size: 24px; color: var(--text-muted);">store</span>
+                                                    <img id="logo-preview-img" src="" alt="Logo" style="width: 100%; height: 100%; object-fit: contain; display: none;">
+                                                </div>
+                                                <div style="display: flex; flex-direction: column; gap: 5px; flex: 1;">
+                                                    <button id="upload-logo-btn" style="padding: 5px 10px; border-radius: 7px; border: 1px solid var(--primary-color); background: rgba(16,185,129,0.1); color: var(--primary-color); font-size: 12px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 4px; transition: all 0.2s;">
+                                                        <span class="material-symbols-rounded" style="font-size: 15px;">upload</span> Görsel Seç
+                                                    </button>
+                                                    <button id="delete-logo-btn" style="padding: 5px 10px; border-radius: 7px; border: 1px solid var(--danger); background: rgba(239,68,68,0.07); color: var(--danger); font-size: 12px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 4px; transition: all 0.2s;">
+                                                        <span class="material-symbols-rounded" style="font-size: 15px;">delete</span> Logo Sil
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <div style="font-size: 10px; color: var(--text-muted); line-height: 1.4;">PNG veya JPG seçin. Termal baskıda otomatik siyah-beyaza çevrilir.</div>
+                                        </div>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-show-title" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>İşyeri Ünvanı Göster</span>
+                                        </label>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-show-address" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>Adres Bilgisini Göster</span>
+                                        </label>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-show-tax-info" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>Vergi Dairesi ve No Göster</span>
+                                        </label>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-show-register-no" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>Kasa No Göster</span>
+                                        </label>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-show-datetime" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>Tarih & Saat Göster</span>
+                                        </label>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-show-cashier" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>Kasiyer İsmini Göster</span>
+                                        </label>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-show-kdv" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>KDV Detaylarını Göster</span>
+                                        </label>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-show-barcode" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>Alt Barkod Göster</span>
+                                        </label>
+                                    </div>
+                                </div>
+                                
+                                <div class="form-group">
+                                    <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Çizgi Stili (Ayraç Çizgileri)</label>
+                                    <select id="settings-print-line-style" style="width:100%; padding:8px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none; cursor:pointer;">
+                                        <option value="dashed" selected>Kesikli Çizgi (- - -)</option>
+                                        <option value="solid">Düz Çizgi (───────)</option>
+                                        <option value="double">Çift Çizgi (═══════)</option>
+                                        <option value="dotted">Noktalı Çizgi (•••••••)</option>
+                                        <option value="none">Çizgileri Kapat (Çizgisiz)</option>
+                                    </select>
+                                </div>
+
+                                <div class="form-group">
+                                    <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Yazı Tipi & Boyut Ölçeği</label>
+                                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                                        <select id="settings-print-font-family" style="width:100%; padding:6px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px; outline:none; cursor:pointer;">
+                                            <option value="sans-serif" selected>Arial (Standart)</option>
+                                            <option value="monospace">Monospace (Termal Daktilo)</option>
+                                        </select>
+                                        <select id="settings-print-font-size" style="width:100%; padding:6px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px; outline:none; cursor:pointer;">
+                                            <option value="90">Küçük (%90)</option>
+                                            <option value="100" selected>Standart (%100)</option>
+                                            <option value="110">Büyük (%110)</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div class="form-group">
+                                    <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Fiş Alt Yazısı (Alışveriş Fişi)</label>
+                                    <textarea id="settings-print-footer" placeholder="İyi günler dileriz. Yine bekleriz..." rows="2" style="width:100%; padding:8px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none; resize:none; box-sizing:border-box;"></textarea>
+                                </div>
+
+                                <div class="form-group" style="border-top: 1px dashed var(--border-style); padding-top: 12px; margin-top: 4px;">
+                                    <label style="display:block; margin-bottom:6px; font-weight:600; font-size:12px; color:#ec4899;">📊 Gün Sonu Raporu Özel Ayarları</label>
+                                    <div style="display: flex; flex-direction: column; gap: 8px; background: rgba(236,72,153,0.05); padding: 10px; border-radius: 8px; border: 1px solid rgba(236,72,153,0.2);">
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-eod-show-refunds" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>İade Detaylarını Göster</span>
+                                        </label>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-eod-show-net" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>Net Hesaplar Bölümünü Göster</span>
+                                        </label>
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-eod-show-stats" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>İşlem İstatistiklerini Göster</span>
+                                        </label>
+                                        <div style="margin-top: 4px;">
+                                            <label style="display:block; margin-bottom:4px; font-weight:500; font-size:11px; color: var(--text-muted);">Gün Sonu Fiş Alt Notu</label>
+                                            <textarea id="settings-print-eod-footer" placeholder="DE-JA MARKET POS SİSTEMİ&#10;Rapor Başarıyla Tamamlandı." rows="2" style="width:100%; padding:6px 8px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:12px; outline:none; resize:none; box-sizing:border-box;"></textarea>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <div class="form-group" style="border-top: 1px dashed var(--border-style); padding-top: 12px; margin-top: 4px;">
+                                    <label style="display:block; margin-bottom:6px; font-weight:600; font-size:12px; color:#10b981;">💳 Veresiye Tahsilat Fiş Ayarları</label>
+                                    <div style="display: flex; flex-direction: column; gap: 8px; background: rgba(16,185,129,0.05); padding: 10px; border-radius: 8px; border: 1px solid rgba(16,185,129,0.2);">
+                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
+                                            <input type="checkbox" id="settings-print-auto-payment" checked style="width: 15px; height: 15px; cursor: pointer;">
+                                            <span>Veresiye Tahsilatından Sonra Otomatik Fiş Yazdır</span>
+                                        </label>
+                                    </div>
+                                </div>
+
+                                <div class="form-group">
+                                    <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Kenar Boşlukları & Konum Ayarı (Margin)</label>
+                                    <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 6px;">
+                                        <div>
+                                            <label style="font-size: 10px; color: var(--text-muted);">Sol (px)</label>
+                                            <input type="number" id="settings-print-margin-left" value="0" placeholder="0" style="width:100%; padding:6px 6px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                        </div>
+                                        <div>
+                                            <label style="font-size: 10px; color: var(--text-muted);">Sağ (px)</label>
+                                            <input type="number" id="settings-print-margin-right" value="0" placeholder="0" style="width:100%; padding:6px 6px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                        </div>
+                                        <div>
+                                            <label style="font-size: 10px; color: var(--text-muted);">Üst (px)</label>
+                                            <input type="number" id="settings-print-margin-top" value="0" placeholder="0" style="width:100%; padding:6px 6px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                        </div>
+                                        <div>
+                                            <label style="font-size: 10px; color: var(--text-muted);">Alt (px)</label>
+                                            <input type="number" id="settings-print-margin-bottom" value="0" placeholder="0" style="width:100%; padding:6px 6px; border-radius:6px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:12px;">
+                                        </div>
+                                    </div>
+                                    <div style="font-size: 10px; color: var(--text-muted); margin-top: 5px; line-height: 1.4;">💡 <strong>İpucu:</strong> Yazıcınız soldan fazla boşluklu yazdırıyorsa Sol değerini negatif yapabilirsiniz (Örn: <code>-5</code> veya <code>-10</code>). Yazı kesiliyorsa pozitif değer verin (Örn: <code>5</code> veya <code>10</code>).</div>
+                                </div>
+                            </div>
+                            
+                            <!-- Sağ Sütun: Canlı Fiş Önizleme -->
+                            <div style="display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 12px; background: rgba(0,0,0,0.25); border-radius: 12px; border: var(--border-style); min-height: 450px;">
+                                <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; margin-bottom: 10px;">
+                                    <h4 style="margin:0; font-size:12px; color:var(--text-muted); font-weight:600; display:flex; align-items:center; gap:4px;">
+                                        <span class="material-symbols-rounded" style="font-size: 16px;">visibility</span> Canlı Önizleme
+                                    </h4>
+                                    <!-- Önizleme Sekmeleri (Alışveriş Fişi, Tahsilat Fişi & Gün Sonu) -->
+                                    <div style="display: flex; gap: 4px; background: rgba(0,0,0,0.3); padding: 3px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
+                                        <button id="btn-preview-tab-sale" type="button" class="active" style="padding: 4px 8px; border-radius: 6px; border: none; font-size: 10px; font-weight: 600; cursor: pointer; transition: all 0.2s;">
+                                            🛒 Alışveriş
+                                        </button>
+                                        <button id="btn-preview-tab-payment" type="button" style="padding: 4px 8px; border-radius: 6px; border: none; font-size: 10px; font-weight: 600; cursor: pointer; transition: all 0.2s;">
+                                            💳 Tahsilat
+                                        </button>
+                                        <button id="btn-preview-tab-eod" type="button" style="padding: 4px 8px; border-radius: 6px; border: none; font-size: 10px; font-weight: 600; cursor: pointer; transition: all 0.2s;">
+                                            📊 Gün Sonu
+                                        </button>
+                                    </div>
+                                </div>
+                                <div style="flex: 1; width: 100%; display: flex; justify-content: center; align-items: flex-start; overflow-y: auto; max-height: 520px; padding: 4px; background: #0b0f19; border-radius: 8px; border: 1px solid rgba(255,255,255,0.05);">
+                                    <div id="receipt-live-preview" class="receipt-paper-preview">
+                                        <!-- Canlı fiş HTML içeriği buraya yüklenecek -->
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px; border-top:1px solid var(--border-style); padding-top:12px;">
+                        <button class="btn btn-secondary btn-settings-group-back" style="padding:6px 14px; font-size:13px; border-radius:8px; display:flex; align-items:center; gap:4px;">
+                            <span class="material-symbols-rounded" style="font-size:16px;">arrow_back</span> Geri
+                        </button>
+                        <button class="btn btn-primary save-settings-btn-shared" style="padding:6px 16px; font-size:13px; border-radius:8px; display:flex; align-items:center; gap:4px;">
+                            <span class="material-symbols-rounded" style="font-size:16px;">save</span> Ayarları Kaydet
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Mobil Senkronizasyon & Cihaz Yönetimi Grubu -->
+                <div id="settings-group-mobile" class="cart-card" style="display: none; padding: 16px; gap: 16px; max-width: 1000px; margin: 0 auto; flex-direction: column;">
+                    <div>
+                        <h3 style="font-size:14px; margin:0 0 12px 0; color:var(--primary-color); display:flex; align-items:center; gap:6px;">
+                            <span class="material-symbols-rounded" style="font-size:20px;">phonelink_setup</span>
+                            Mobil Senkronizasyon & Cihaz Yönetimi
+                        </h3>
+
+                        <!-- Ağ IP ve QR Eşleştirme Kartı -->
+                        <div id="sync-info-card" style="margin-bottom:16px; padding:12px 14px; border-radius:12px; background:rgba(99, 102, 241, 0.05); border:1px solid rgba(99, 102, 241, 0.15); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                            <div style="display: flex; align-items: center; gap: 12px; flex: 1; min-width: 240px;">
+                                <div style="width:40px; height:40px; background:var(--accent-color); color:white; border-radius:10px; display:flex; align-items:center; justify-content:center; flex-shrink: 0;">
+                                    <span class="material-symbols-rounded" style="font-size:24px;">wifi_tethering</span>
+                                </div>
+                                <div>
+                                    <h4 style="margin:0; font-size:13px; color:var(--text-main); font-weight:600;">Kasa Wi-Fi Ağ Sunucusu</h4>
+                                    <p style="margin:2px 0 0; font-size:11px; color:var(--text-muted);">Aynı Wi-Fi ağındaki mobil cihazlar bu IP adresi üzerinden kasaya bağlanır:</p>
+                                    <div id="sync-server-address" style="font-family:monospace; font-size:14px; font-weight:700; color:var(--accent-color); margin-top:3px;">Yükleniyor...</div>
+                                </div>
+                            </div>
+                            
+                            <div style="display: flex; align-items: center; gap: 12px;">
+                                <!-- QR Kod Konteyneri -->
+                                <div id="sync-qr-box" style="display: none; flex-direction: column; align-items: center; background: white; padding: 6px; border-radius: 8px; border: 1px solid rgba(0,0,0,0.1); box-shadow: 0 2px 8px rgba(0,0,0,0.15);">
+                                    <div id="sync-qr-code" style="width: 80px; height: 80px;"></div>
+                                    <span style="font-size: 9px; color: #475569; font-weight: 600; margin-top: 2px;">Telefondan Tara</span>
+                                </div>
+                                <!-- Yeniden Tara / Tekrar Dene Butonu -->
+                                <button type="button" id="btn-retry-sync-ip" class="btn btn-secondary" style="font-size: 11px; padding: 8px 12px; border-radius: 8px; display: flex; align-items: center; gap: 4px; border: 1px solid var(--accent-color); color: var(--accent-color); background: rgba(99, 102, 241, 0.08); cursor: pointer;" title="Ağı ve IP Adresini Yeniden Tara">
+                                    <span class="material-symbols-rounded" style="font-size: 16px;">refresh</span> Tekrar Dene
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Bağlı ve Kayıtlı Cihazlar Listesi -->
+                        <div style="margin-top: 10px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                                <h4 style="margin: 0; font-size: 13px; font-weight: 600; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
+                                    <span class="material-symbols-rounded" style="font-size: 18px; color: var(--primary-color);">devices</span>
+                                    Kayıtlı & Bağlı Mobil Cihazlar (<span id="mobile-devices-count">0</span>)
+                                </h4>
+                                <button type="button" id="btn-refresh-mobile-devices" class="btn-text-sm" style="display: flex; align-items: center; gap: 4px; color: var(--accent-color); cursor: pointer;">
+                                    <span class="material-symbols-rounded" style="font-size: 14px;">sync</span> Yenile
+                                </button>
+                            </div>
+
+                            <div style="border: 1px solid var(--border-style); border-radius: 10px; overflow: hidden; background: var(--bg-color);">
+                                <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 12px;">
+                                    <thead>
+                                        <tr style="background: rgba(0,0,0,0.1); border-bottom: 1px solid var(--border-style); color: var(--text-muted); font-size: 11px;">
+                                            <th style="padding: 10px 12px;">Cihaz Adı</th>
+                                            <th style="padding: 10px 12px;">Cihaz Kimliği / IP</th>
+                                            <th style="padding: 10px 12px;">Durum</th>
+                                            <th style="padding: 10px 12px;">Son Bağlantı</th>
+                                            <th style="padding: 10px 12px; text-align: right;">İşlemler</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="mobile-devices-list-tbody">
+                                        <tr>
+                                            <td colspan="5" style="text-align: center; padding: 20px; color: var(--text-muted);">
+                                                Henüz kayıtlı mobil cihaz bulunmuyor.
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+
                     <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px; border-top:1px solid var(--border-style); padding-top:12px;">
                         <button class="btn btn-secondary btn-settings-group-back" style="padding:6px 14px; font-size:13px; border-radius:8px; display:flex; align-items:center; gap:4px;">
                             <span class="material-symbols-rounded" style="font-size:16px;">arrow_back</span> Geri
@@ -1360,15 +1989,19 @@
                 </div>
                 <div class="form-row">
                     <div class="form-group">
-                        <label for="p-price">Fiyat (₺)</label>
+                        <label for="p-price">Satış Fiyatı (KDV Dahil ₺)</label>
                         <input type="number" id="p-price" step="0.01" required>
                     </div>
+                    <div class="form-group">
+                        <label for="p-buy-price">Alış Fiyatı (₺)</label>
+                        <input type="number" id="p-buy-price" step="0.01" value="0" min="0" required>
+                    </div>
+                </div>
+                <div class="form-row" style="margin-top: 8px;">
                     <div class="form-group">
                         <label for="p-stock">Stok Miktarı</label>
                         <input type="number" id="p-stock" step="0.01" required>
                     </div>
-                </div>
-                <div class="form-row" style="margin-top: 8px;">
                     <div class="form-group">
                         <label for="p-unit">Birim</label>
                         <select id="p-unit" style="width:100%; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:13px;">
@@ -1376,25 +2009,20 @@
                             <option value="kg">Kilogram (KG)</option>
                         </select>
                     </div>
+                </div>
+                <div class="form-row" style="margin-top: 8px;">
                     <div class="form-group">
                         <label for="p-kdv">KDV Oranı</label>
                         <select id="p-kdv" style="width:100%; padding:6px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-size:13px;">
                             <option value="0">%0</option>
                             <option value="1">%1</option>
-                            <option value="8">%8</option>
                             <option value="10">%10</option>
-                            <option value="18">%18</option>
                             <option value="20">%20</option>
                         </select>
                     </div>
-                </div>
-                <div class="form-row" style="margin-top: 8px;">
                     <div class="form-group">
                         <label for="p-critical-stock">Kritik Stok Limiti</label>
                         <input type="number" id="p-critical-stock" value="10" min="0" step="0.01" required>
-                    </div>
-                    <div class="form-group" style="visibility: hidden;">
-                        <!-- Alignment placeholder -->
                     </div>
                 </div>
 
@@ -1460,17 +2088,27 @@
     <!-- Cashier Edit Modal -->
     <div id="cashier-edit-modal" class="modal">
         <div class="modal-content" style="max-width: 420px; padding: 16px; border-radius: 12px;">
-            <h2 style="margin-bottom: 12px; font-size: 16px; font-weight: 700; color: var(--text-main);">Kasiyer Bilgilerini Düzenle</h2>
+            <h2 style="margin-bottom: 12px; font-size: 16px; font-weight: 700; color: var(--text-main);">Kullanıcı Bilgilerini Düzenle</h2>
             
             <div class="form-group" style="margin-bottom: 12px;">
-                <label for="edit-cashier-name-input" style="display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--text-muted);">Kasiyer İsmi</label>
-                <input type="text" id="edit-cashier-name-input" placeholder="Kasiyer ismi girin..." style="width: 100%; padding: 8px 12px; border-radius: 8px; border: var(--border-style); background: var(--bg-color); color: var(--text-main); font-size: 13px; outline: none; box-sizing: border-box;" autocomplete="off">
+                <label for="edit-cashier-username-input" style="display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--text-muted);">Kullanıcı Adı</label>
+                <input type="text" id="edit-cashier-username-input" placeholder="Giriş için kullanıcı adı..." style="width: 100%; padding: 8px 12px; border-radius: 8px; border: var(--border-style); background: var(--bg-color); color: var(--text-main); font-size: 13px; outline: none; box-sizing: border-box; pointer-events: auto !important; user-select: auto !important;" autocomplete="off">
+            </div>
+
+            <div class="form-group" style="margin-bottom: 12px;">
+                <label for="edit-cashier-password-input" style="display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--text-muted);">Şifre (Değiştirmek istemiyorsanız boş bırakın)</label>
+                <input type="password" id="edit-cashier-password-input" placeholder="Şifre belirleyin..." style="width: 100%; padding: 8px 12px; border-radius: 8px; border: var(--border-style); background: var(--bg-color); color: var(--text-main); font-size: 13px; outline: none; box-sizing: border-box; pointer-events: auto !important; user-select: auto !important;" autocomplete="new-password">
+            </div>
+
+            <div class="form-group" style="margin-bottom: 12px;">
+                <label for="edit-cashier-name-input" style="display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--text-muted);">Ekranda Görünecek İsim</label>
+                <input type="text" id="edit-cashier-name-input" placeholder="İsim soyisim..." style="width: 100%; padding: 8px 12px; border-radius: 8px; border: var(--border-style); background: var(--bg-color); color: var(--text-main); font-size: 13px; outline: none; box-sizing: border-box; pointer-events: auto !important; user-select: auto !important;" autocomplete="off">
             </div>
 
             <div class="form-group" style="margin-bottom: 12px;">
                 <label for="edit-cashier-role-select" style="display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--text-muted);">Rol</label>
                 <select id="edit-cashier-role-select" style="width: 100%; padding: 8px 12px; border-radius: 8px; border: var(--border-style); background: var(--bg-color); color: var(--text-main); font-size: 13px; outline: none; cursor:pointer; box-sizing: border-box;">
-                    <option value="cashier">Kasiyer</option>
+                    <option value="cashier">Personel</option>
                     <option value="admin">Yönetici</option>
                 </select>
             </div>
@@ -1807,6 +2445,11 @@
                     <label for="c-limit" style="display:block; margin-bottom:4px; font-weight:600; font-size:12px;">Veresiye Limit Tutarı (₺)</label>
                     <input type="number" id="c-limit" placeholder="0.00 (Limitsiz için boş bırakın veya 0 girin)" min="0" step="0.01" style="width:100%; box-sizing:border-box;">
                 </div>
+                <div class="form-group" id="c-initial-debt-group" style="margin-bottom: 10px;">
+                    <label for="c-initial-debt" style="display:block; margin-bottom:4px; font-weight:600; font-size:12px;">Varolan Borç (₺)</label>
+                    <input type="number" id="c-initial-debt" placeholder="Müşterinin size olan mevcut borcu varsa girin" min="0" step="0.01" style="width:100%; box-sizing:border-box;">
+                    <div style="font-size: 10px; color: var(--text-muted); margin-top: 2px;">Sadece yeni müşteri eklerken girilebilir.</div>
+                </div>
                 <div class="form-group" style="margin-bottom: 15px;">
                     <label style="display:block; margin-bottom:4px; font-weight:600; font-size:12px;">Adres</label>
                     <textarea id="c-address" placeholder="Adres girin..." rows="2" style="width:100%; padding:8px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none; resize:none; box-sizing:border-box;"></textarea>
@@ -1816,6 +2459,41 @@
                     <button type="submit" class="btn btn-primary" style="background-color: var(--primary-color);">Kaydet</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    </div>
+
+    <!-- SİSTEM SIFIRLAMA GÜVENLİK MODALI -->
+    <div id="reset-system-modal" class="modal">
+        <div class="modal-content" style="max-width: 450px; border-radius: 12px;">
+            <div class="modal-header" style="background: rgba(239, 68, 68, 0.1); border-bottom: 1px solid rgba(239, 68, 68, 0.2);">
+                <h2 style="color: var(--danger); display: flex; align-items: center; gap: 6px; font-size: 16px;">
+                    <span class="material-symbols-rounded">warning</span>
+                    Sistemi Sıfırlama Doğrulaması
+                </h2>
+                <span class="close-modal material-symbols-rounded" style="cursor: pointer;" onclick="document.getElementById('reset-system-modal').classList.remove('active')">close</span>
+            </div>
+            <div style="padding: 16px;">
+                <div style="background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 8px; padding: 10px; margin-bottom: 12px; font-size: 12px; color: var(--text-main); line-height: 1.4;">
+                    <strong style="color: var(--danger); display: block; margin-bottom: 4px;">DİKKAT!</strong>
+                    Bu işlem tüm stok verilerini, satış geçmişini, veresiyeleri ve faturaları kalıcı olarak silecektir. Devam etmek için aşağıdaki matematik işlemini çözün.
+                </div>
+                
+                <div style="margin-bottom: 12px; background: var(--surface-light); padding: 12px; border-radius: 8px; text-align: center; border: var(--border-style);">
+                    <label style="display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">Güvenlik Doğrulaması (İşlem Sonucu)</label>
+                    <div id="reset-math-question" style="font-size: 22px; font-weight: 800; color: var(--primary-color); letter-spacing: 1px; margin-bottom: 8px;">
+                        7 + 8 = ?
+                    </div>
+                    <input type="number" id="reset-math-answer" placeholder="Cevabınızı girin..." style="width: 100%; padding: 8px 12px; font-size: 15px; text-align: center; border-radius: 8px; border: 2px solid var(--border-color); background: var(--bg-color); color: var(--text-main); outline: none; box-sizing: border-box;" autocomplete="off">
+                    <div id="reset-math-error" style="color: var(--danger); font-size: 12px; margin-top: 6px; display: none; font-weight: 600;">❌ Hatalı cevap! Yeni bir işlem üretildi.</div>
+                </div>
+
+                <div style="display: flex; gap: 8px; justify-content: flex-end;">
+                    <button type="button" class="btn btn-secondary" onclick="document.getElementById('reset-system-modal').classList.remove('active')">İptal</button>
+                    <button type="button" id="btn-submit-math-reset" class="btn btn-primary" style="background-color: var(--danger); border: none; font-weight: 700;">Doğrula ve Devam Et</button>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -1863,9 +2541,12 @@
                     <input type="text" id="cp-description" placeholder="Örn: Elden ödeme alındı..." style="width:100%; box-sizing:border-box;">
                 </div>
 
-                <div class="modal-footer" style="padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; gap: 8px; justify-content: flex-end;">
+                <div class="modal-footer" style="padding-top: 10px; border-top: 1px solid var(--border-color); display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap;">
                     <button type="button" class="btn btn-secondary close-modal">İptal</button>
-                    <button type="submit" class="btn btn-primary" style="background-color: var(--primary-color);">Tahsil Et</button>
+                    <button type="submit" id="btn-cp-submit-noprint" class="btn btn-secondary" style="font-weight: 600;">Sadece Tahsil Et</button>
+                    <button type="submit" id="btn-cp-submit-print" class="btn btn-primary" style="background-color: var(--primary-color); font-weight: 700; display:flex; align-items:center; gap:4px;">
+                        <span class="material-symbols-rounded" style="font-size:16px;">print</span> Tahsil Et & Fiş Yazdır
+                    </button>
                 </div>
             </form>
         </div>
@@ -1908,6 +2589,27 @@
                 <button type="button" id="btn-print-statement" class="btn btn-primary" style="display:flex; align-items:center; gap:6px; background-color: var(--primary-color);">
                     <span class="material-symbols-rounded" style="font-size:16px;">print</span> Ekstre Yazdır
                 </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Alışveriş Geçmişi Modalı -->
+    <div id="customer-shopping-modal" class="modal">
+        <div class="modal-content" style="max-width: 700px; border-radius: 12px; height:85vh; display:flex; flex-direction:column; overflow:hidden;">
+            <div class="modal-header">
+                <h2>Alışveriş Geçmişi (Ürünler)</h2>
+                <span class="close-modal material-symbols-rounded" style="cursor: pointer;">close</span>
+            </div>
+            <div style="padding: 12px; background: var(--surface-light); border-bottom: 1px solid var(--border-color); display:flex; justify-content:space-between; align-items:center; flex-shrink:0;">
+                <div>
+                    <h3 id="cs-name" style="margin:0; font-size:15px; font-weight:700; color:var(--text-main);">Müşteri Adı</h3>
+                </div>
+            </div>
+            <div class="table-container" style="flex:1; overflow-y:auto; padding:12px;" id="cs-sales-list">
+                <!-- İşlem hareketleri dinamik yüklenecek -->
+            </div>
+            <div class="modal-footer" style="padding:10px; border-top: 1px solid var(--border-color); display: flex; gap: 8px; justify-content: flex-end; background:var(--surface-color); flex-shrink:0;">
+                <button type="button" class="btn btn-secondary close-modal">Kapat</button>
             </div>
         </div>
     </div>
@@ -2159,6 +2861,180 @@
                 <button type="button" class="btn btn-secondary close-modal">Kapat</button>
                 <button type="button" id="btn-print-supplier-statement" class="btn btn-primary" style="display:flex; align-items:center; gap:6px; background-color: var(--primary-color);">
                     <span class="material-symbols-rounded" style="font-size:16px;">print</span> Ekstre Yazdır
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Keyboard Shortcuts Modal -->
+    <div id="shortcuts-modal" class="modal">
+        <div class="modal-content" style="max-width: 500px; padding: 20px; border-radius: 12px; position: relative;">
+            <span class="material-symbols-rounded close-modal" style="position: absolute; right: 16px; top: 16px; cursor: pointer; color: var(--text-muted);">close</span>
+            <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px; border-bottom: 1px dashed var(--border-style); padding-bottom: 12px;">
+                <div style="width: 36px; height: 36px; border-radius: 8px; background: rgba(59, 130, 246, 0.1); color: var(--primary-color); display: flex; align-items: center; justify-content: center;">
+                    <span class="material-symbols-rounded">keyboard</span>
+                </div>
+                <h2 style="margin: 0; font-size: 18px; font-weight: 700; color: var(--text-main);">Klavye Kısayolları Rehberi</h2>
+            </div>
+            
+            <div style="display: flex; flex-direction: column; gap: 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
+                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Fiyat Gör Ekranını Aç</span>
+                    <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F1</kbd>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
+                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Sepeti Askıya Al</span>
+                    <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F2</kbd>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
+                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Kısayol Rehberini Göster / Gizle</span>
+                    <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F9</kbd>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
+                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Satışı Tamamla / Ödeme Al</span>
+                    <div style="display: flex; gap: 4px;">
+                        <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F10</kbd>
+                        <span style="color: var(--text-muted); font-size: 12px; align-self: center;">veya</span>
+                        <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F12</kbd>
+                    </div>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
+                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Açık Pencereleri / Modalları Kapat</span>
+                    <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">ESC</kbd>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
+                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Otomatik Barkod Yakalama</span>
+                    <span style="font-size: 12px; color: var(--text-muted); text-align: right;">Herhangi bir pencere açık değilken doğrudan barkodu yazmaya başlayın.</span>
+                </div>
+            </div>
+            
+            <div style="margin-top: 16px; text-align: right;">
+                <button type="button" class="btn btn-secondary close-modal" style="padding: 8px 16px; border-radius: 8px; font-size: 13px; width: 100%;">Anladım</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Manuel Ağırlık / Gramaj Giriş Modalı -->
+    <div id="manual-weight-modal" class="modal" style="z-index: 10006;">
+        <div class="modal-content" style="max-width: 380px; border-radius: 16px; padding: 20px; background: var(--surface-color); border: var(--border-style); box-shadow: var(--shadow-lg);">
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span class="material-symbols-rounded" style="color: var(--primary-color); font-size: 24px;">scale</span>
+                    <h3 id="manual-weight-product-name" style="margin: 0; font-size: 15px; font-weight: 700; color: var(--text-main);">Ağırlık Girin</h3>
+                </div>
+                <button type="button" class="close-modal" id="btn-close-manual-weight-modal" style="background:none; border:none; color:var(--text-muted); cursor:pointer;">
+                    <span class="material-symbols-rounded">close</span>
+                </button>
+            </div>
+
+            <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.4;">
+                Terazide ağırlık algılanmadı. Lütfen kilogram cinsinden miktarı girin (Örn: 0.750):
+            </p>
+
+            <div style="margin-bottom: 16px;">
+                <input type="number" id="manual-weight-input" step="0.001" min="0.001" placeholder="0.000" style="width: 100%; padding: 12px; font-size: 24px; font-weight: 800; text-align: center; border-radius: 10px; border: 2px solid var(--primary-color); background: var(--bg-color); color: var(--text-main); outline: none; box-sizing: border-box;">
+            </div>
+
+            <div style="display: flex; gap: 8px; justify-content: flex-end;">
+                <button type="button" id="manual-weight-cancel-btn" class="btn btn-secondary" style="padding: 8px 16px; font-size: 13px; border-radius: 8px;">İptal</button>
+                <button type="button" id="manual-weight-add-btn" class="btn btn-primary" style="padding: 8px 16px; font-size: 13px; border-radius: 8px; background-color: var(--primary-color);">Sepete Ekle</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Giriş Modalı Overlay -->
+    <div id="login-modal" class="modal" style="z-index: 99999; backdrop-filter: blur(15px); background: rgba(15, 23, 42, 0.95);">
+        <div class="modal-content" style="position: relative; max-width: 400px; border-radius: 20px; padding: 30px; background: var(--surface-color); border: 2px solid var(--primary-color); box-shadow: 0 20px 50px rgba(0,0,0,0.5);">
+            <div style="text-align: center; margin-bottom: 24px;">
+                <div style="width: 64px; height: 64px; background: rgba(16, 185, 129, 0.15); border-radius: 50%; display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; border: 1px solid var(--primary-color);">
+                    <span class="material-symbols-rounded" style="color: var(--primary-color); font-size: 36px;">login</span>
+                </div>
+                <h2 style="margin: 0; font-size: 22px; font-weight: 800; color: var(--text-main);">De-Ja Market POS</h2>
+                <p style="margin: 6px 0 0 0; font-size: 13px; color: var(--text-muted);">Sisteme giriş yapmak için bilgilerinizi girin.</p>
+            </div>
+
+            <div style="display: flex; background: rgba(255,255,255,0.05); border-radius: 10px; padding: 4px; margin-bottom: 20px; border: 1px solid var(--border-color);">
+                <button type="button" id="tab-login-admin" style="flex: 1; padding: 10px; border: none; background: var(--primary-color); color: white; border-radius: 8px; font-size: 14px; font-weight: 700; cursor: pointer; transition: all 0.2s; box-shadow: 0 4px 10px rgba(16, 185, 129, 0.3);">Yönetici</button>
+                <button type="button" id="tab-login-cashier" style="flex: 1; padding: 10px; border: none; background: transparent; color: var(--text-muted); border-radius: 8px; font-size: 14px; font-weight: 700; cursor: pointer; transition: all 0.2s;">Personel</button>
+            </div>
+
+            <form id="login-form" style="display: flex; flex-direction: column; gap: 16px;">
+                <div>
+                    <label style="display: block; font-size: 12px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Kullanıcı Adı</label>
+                    <input type="text" id="login-username" placeholder="Kullanıcı adınız..." required style="width: 100%; padding: 12px; font-size: 15px; border-radius: 10px; border: 2px solid var(--border-color); background: var(--bg-color); color: var(--text-main); outline: none; box-sizing: border-box;">
+                </div>
+                <div>
+                    <label style="display: block; font-size: 12px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Şifre</label>
+                    <input type="password" id="login-password" placeholder="Şifreniz..." required style="width: 100%; padding: 12px; font-size: 15px; border-radius: 10px; border: 2px solid var(--border-color); background: var(--bg-color); color: var(--text-main); outline: none; box-sizing: border-box;">
+                </div>
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-top: -4px;">
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-main); font-weight: 600; cursor: pointer; user-select: none;">
+                        <input type="checkbox" id="login-remember-me" style="width: 17px; height: 17px; accent-color: var(--primary-color); cursor: pointer;" checked>
+                        <span>Beni Hatırla</span>
+                    </label>
+                </div>
+                <span id="login-status-msg" style="display: none; font-size: 12px; font-weight: 600; color: var(--danger); text-align: center;">Hatalı kullanıcı adı veya şifre!</span>
+                <button type="submit" id="btn-login" class="btn btn-primary" style="width: 100%; font-size: 14px; padding: 12px; background: var(--primary-color); border-radius: 10px; margin-top: 4px; font-weight: 700;">
+                    <span class="material-symbols-rounded" style="font-size: 18px;">arrow_forward</span> Giriş Yap
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Custom Prompt Modal -->
+    <div id="prompt-modal" class="modal" style="z-index: 10005;">
+        <div class="modal-content" style="max-width: 420px; border-radius: 16px; padding: 20px; background: var(--surface-color); border: var(--border-style); box-shadow: var(--shadow-lg);">
+            <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+                <span class="material-symbols-rounded" style="color: var(--accent-color); font-size: 24px;">edit</span>
+                <h3 id="prompt-title" style="margin: 0; font-size: 16px; font-weight: 700; color: var(--text-main);">Cihaz Adı Değiştir</h3>
+            </div>
+            <p id="prompt-message" style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.4;">Bu cihaz için kasanızda görünecek özel bir isim girin:</p>
+            <input type="text" id="prompt-input" placeholder="Örn: Sadullah Bey Telefonu" style="width: 100%; padding: 10px 12px; font-size: 14px; border-radius: 8px; border: var(--border-style); background: var(--bg-color); color: var(--text-main); outline: none; margin-bottom: 16px; box-sizing: border-box;">
+            <div style="display: flex; gap: 8px; justify-content: flex-end;">
+                <button type="button" id="prompt-cancel-btn" class="btn btn-secondary" style="padding: 8px 16px; font-size: 13px; border-radius: 8px;">İptal</button>
+                <button type="button" id="prompt-ok-btn" class="btn btn-primary" style="padding: 8px 16px; font-size: 13px; border-radius: 8px; background-color: var(--accent-color);">Kaydet</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Sayım Modu Modalı -->
+    <div id="inventory-count-modal" class="modal" style="z-index: 10005;">
+        <div class="modal-content" style="max-width: 480px; border-radius: 16px; padding: 20px; background: var(--surface-color); border: var(--border-style); box-shadow: var(--shadow-lg);">
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;">
+                <h3 style="margin: 0; font-size: 16px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 8px;">
+                    <span class="material-symbols-rounded" style="color: var(--accent-color); font-size: 24px;">rule</span> Envanter Sayım Modu
+                </h3>
+                <button type="button" class="close-modal" id="close-inventory-count-modal" style="background:none; border:none; color:var(--text-muted); cursor:pointer;">
+                    <span class="material-symbols-rounded">close</span>
+                </button>
+            </div>
+            
+            <div style="margin-bottom: 16px;">
+                <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px;">Ürün Barkodu Okutun</label>
+                <div style="display: flex; gap: 8px;">
+                    <input type="text" id="inventory-count-barcode" placeholder="Barkod okutun veya yazın..." style="flex: 1; padding: 10px 12px; font-size: 14px; border-radius: 8px; border: var(--border-style); background: var(--bg-color); color: var(--text-main); outline: none;">
+                    <button id="inventory-count-search-btn" class="btn btn-secondary" style="padding: 10px; border-radius: 8px;">
+                        <span class="material-symbols-rounded">search</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="inventory-count-product-info" style="display: none; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 8px; padding: 12px; margin-bottom: 16px;">
+                <h4 id="count-product-name" style="margin: 0 0 4px 0; font-size: 15px; color: var(--primary-color);">Ürün Adı</h4>
+                <div style="display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted);">
+                    <span>Barkod: <span id="count-product-barcode" style="color: var(--text-main); font-weight: 600;"></span></span>
+                    <span>Mevcut Stok: <span id="count-product-current-stock" style="color: var(--text-main); font-weight: 600; font-size: 14px;"></span></span>
+                </div>
+            </div>
+
+            <div id="inventory-count-input-area" style="display: none; margin-bottom: 16px;">
+                <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px;">Gerçek (Sayılan) Stok Miktarı</label>
+                <input type="number" id="inventory-count-new-stock" placeholder="Raftaki sayıyı girin..." style="width: 100%; padding: 12px; font-size: 16px; font-weight: 700; border-radius: 8px; border: 2px solid var(--border-color); background: var(--bg-color); color: var(--text-main); outline: none; box-sizing: border-box;">
+            </div>
+
+            <div style="display: flex; gap: 8px; justify-content: flex-end;">
+                <button type="button" id="inventory-count-save-btn" class="btn btn-primary" style="padding: 10px 16px; font-size: 13px; border-radius: 8px; width: 100%; display: none;">
+                    <span class="material-symbols-rounded" style="font-size: 18px;">save</span> Stoğu Güncelle
                 </button>
             </div>
         </div>

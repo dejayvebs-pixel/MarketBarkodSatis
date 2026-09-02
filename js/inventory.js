@@ -17,11 +17,11 @@ function filterProducts(query, filters = {}) {
     let filtered = [...allProducts];
     
     if (query) {
-        const q = query.toLowerCase().trim();
+        const q = query.toLocaleLowerCase('tr').trim();
         filtered = filtered.filter(p => 
-            p.name.toLowerCase().includes(q) || 
+            p.name.toLocaleLowerCase('tr').includes(q) || 
             p.barcode.includes(q) ||
-            (p.extraBarcodes && p.extraBarcodes.some(eb => eb.includes(q)))
+            (p.extraBarcodes && p.extraBarcodes.some(eb => String(eb).toLocaleLowerCase('tr').includes(q)))
         );
     }
 
@@ -73,7 +73,7 @@ function filterProducts(query, filters = {}) {
             if (aVal === undefined || aVal === null) aVal = '';
             if (bVal === undefined || bVal === null) bVal = '';
 
-            if (col === 'stock' || col === 'price' || col === 'createdAt' || col === 'kdv') {
+            if (col === 'stock' || col === 'price' || col === 'buyPrice' || col === 'createdAt' || col === 'kdv') {
                 const aNum = parseFloat(aVal) || 0;
                 const bNum = parseFloat(bVal) || 0;
                 return dir === 'asc' ? aNum - bNum : bNum - aNum;
@@ -99,7 +99,7 @@ function sortProducts(products, column, direction) {
         if (aVal === undefined || aVal === null) aVal = '';
         if (bVal === undefined || bVal === null) bVal = '';
 
-        if (column === 'stock' || column === 'price' || column === 'createdAt' || column === 'kdv') {
+        if (column === 'stock' || column === 'price' || column === 'buyPrice' || column === 'createdAt' || column === 'kdv') {
             const aNum = parseFloat(aVal) || 0;
             const bNum = parseFloat(bVal) || 0;
             return dir === 'asc' ? aNum - bNum : bNum - aNum;

@@ -1,0 +1,22 @@
+Exit Code: null
+
+STDOUT:
+
+SQLite Database initialized at: C:\Users\DeJaWu\AppData\Roaming\De-Ja Market Yazılımları\market_data.sqlite
+Sync server running on port 3000
+
+
+STDERR:
+[13784:0902/074555.654:INFO:CONSOLE(1728)] "App starting...", source: file:///D:/Yaz%C4%B1l%C4%B1m%20Dosyalar%C4%B1/Projeler/MarketBarkodSatis/renderer.js (1728)
+[13784:0902/074555.822:INFO:CONSOLE(2)] "%cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security
+  Policy set or a policy with "unsafe-eval" enabled. This exposes users of
+  this app to unnecessary security risks.
+
+For more information and help, consult
+https://electronjs.org/docs/tutorial/security.
+This warning will not show up
+once the app is packaged.", source: node:electron/js2c/renderer_init (2)
+[13784:0902/074555.848:INFO:CONSOLE(5139)] "Otomatik yedekleme tetikleniyor...", source: file:///D:/Yaz%C4%B1l%C4%B1m%20Dosyalar%C4%B1/Projeler/MarketBarkodSatis/renderer.js (5139)
+[13784:0902/074555.859:INFO:CONSOLE(1818)] "App ready.", source: file:///D:/Yaz%C4%B1l%C4%B1m%20Dosyalar%C4%B1/Projeler/MarketBarkodSatis/renderer.js (1818)
+[13784:0902/074555.880:INFO:CONSOLE(5145)] "Otomatik yedekleme tamamlandı.", source: file:///D:/Yaz%C4%B1l%C4%B1m%20Dosyalar%C4%B1/Projeler/MarketBarkodSatis/renderer.js (5145)
+

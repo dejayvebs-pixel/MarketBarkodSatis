@@ -26,12 +26,196 @@ function loadSettingsUI() {
     const userName = localStorage.getItem('userName') || 'Yusuf Bey';
     const kdvRate = localStorage.getItem('kdvRate') || '18';
     const autoPrint = localStorage.getItem('autoPrint') === 'true' || localStorage.getItem('autoPrint') === null;
+    const performanceMode = localStorage.getItem('performanceMode') === 'true';
     const backupInterval = localStorage.getItem('backupInterval') || '24';
     const backupPath = localStorage.getItem('backupPath') || '';
     const touchScale = localStorage.getItem('touchScale') || 'medium';
     const quickImageSize = localStorage.getItem('quickItemImageSize') || '64';
+    const taxOffice = localStorage.getItem('taxOffice') || '';
+    const taxNumber = localStorage.getItem('taxNumber') || '';
+    const registerNo = localStorage.getItem('registerNo') || '';
     
     const scalePrefix = localStorage.getItem('scalePrefix') || '27';
+    
+    // Müşteri Ekranı Ayarlarını Yükle
+    const customerWelcome = localStorage.getItem('customerDisplayWelcome') || 'Hoş Geldiniz';
+    const customerThankYou = localStorage.getItem('customerDisplayThankYou') || 'Bizi Tercih Ettiğiniz İçin Teşekkür Ederiz';
+    const customerColor = localStorage.getItem('customerDisplayColor') || '#10b981';
+    
+    const customerWelcomeEl = document.getElementById('settings-customer-welcome');
+    const customerThankYouEl = document.getElementById('settings-customer-thankyou');
+    const customerColorEl = document.getElementById('settings-customer-color');
+    if (customerWelcomeEl) customerWelcomeEl.value = customerWelcome;
+    if (customerThankYouEl) customerThankYouEl.value = customerThankYou;
+    if (customerColorEl) customerColorEl.value = customerColor;
+
+    // Yazdırma Ayarlarını Yükle
+    const printPrinter = localStorage.getItem('printPrinter') || '';
+    const printSize = localStorage.getItem('printSize') || '80mm';
+    const printShowLogo = localStorage.getItem('printShowLogo') !== 'false';
+    const printShowTitle = localStorage.getItem('printShowTitle') !== 'false';
+    const printShowAddress = localStorage.getItem('printShowAddress') !== 'false';
+    const printShowDatetime = localStorage.getItem('printShowDatetime') !== 'false';
+    const printShowCashier = localStorage.getItem('printShowCashier') !== 'false';
+    const printShowKdv = localStorage.getItem('printShowKdv') !== 'false';
+    const printShowBarcode = localStorage.getItem('printShowBarcode') !== 'false';
+    const printShowTaxInfo = localStorage.getItem('printShowTaxInfo') !== 'false';
+    const printShowRegisterNo = localStorage.getItem('printShowRegisterNo') !== 'false';
+    const printMarginLeft = localStorage.getItem('printMarginLeft') || '0';
+    const printMarginRight = localStorage.getItem('printMarginRight') || '0';
+    const printMarginTop = localStorage.getItem('printMarginTop') || '0';
+    const printMarginBottom = localStorage.getItem('printMarginBottom') || '0';
+    const printFooter = localStorage.getItem('printFooter') || 'İyi günler dileriz. Yine bekleriz...';
+    const printLineStyle = localStorage.getItem('printLineStyle') || 'dashed';
+    const printFontFamily = localStorage.getItem('printFontFamily') || 'sans-serif';
+    const printFontSizeScale = localStorage.getItem('printFontSizeScale') || '100';
+    const printEodShowRefunds = localStorage.getItem('printEodShowRefunds') !== 'false';
+    const printEodShowNet = localStorage.getItem('printEodShowNet') !== 'false';
+    const printEodShowStats = localStorage.getItem('printEodShowStats') !== 'false';
+    const printEodFooter = localStorage.getItem('printEodFooter') || 'DE-JA MARKET POS SİSTEMİ\nRapor Başarıyla Tamamlandı.';
+    const printAutoPayment = localStorage.getItem('printAutoPayment') !== 'false';
+
+    const printPrinterEl = document.getElementById('settings-print-printer');
+    const printSizeEl = document.getElementById('settings-print-size');
+    const printShowLogoEl = document.getElementById('settings-print-show-logo');
+    const printShowTitleEl = document.getElementById('settings-print-show-title');
+    const printShowAddressEl = document.getElementById('settings-print-show-address');
+    const printShowDatetimeEl = document.getElementById('settings-print-show-datetime');
+    const printShowCashierEl = document.getElementById('settings-print-show-cashier');
+    const printShowKdvEl = document.getElementById('settings-print-show-kdv');
+    const printShowBarcodeEl = document.getElementById('settings-print-show-barcode');
+    const printShowTaxInfoEl = document.getElementById('settings-print-show-tax-info');
+    const printShowRegisterNoEl = document.getElementById('settings-print-show-register-no');
+    const printMarginLeftEl = document.getElementById('settings-print-margin-left');
+    const printMarginRightEl = document.getElementById('settings-print-margin-right');
+    const printMarginTopEl = document.getElementById('settings-print-margin-top');
+    const printMarginBottomEl = document.getElementById('settings-print-margin-bottom');
+    const printFooterEl = document.getElementById('settings-print-footer');
+    const printLineStyleEl = document.getElementById('settings-print-line-style');
+    const printFontFamilyEl = document.getElementById('settings-print-font-family');
+    const printFontSizeEl = document.getElementById('settings-print-font-size');
+
+    const printEodShowRefundsEl = document.getElementById('settings-print-eod-show-refunds');
+    const printEodShowNetEl = document.getElementById('settings-print-eod-show-net');
+    const printEodShowStatsEl = document.getElementById('settings-print-eod-show-stats');
+    const printEodFooterEl = document.getElementById('settings-print-eod-footer');
+    const printAutoPaymentEl = document.getElementById('settings-print-auto-payment');
+
+    if (printSizeEl) printSizeEl.value = printSize;
+    if (printShowLogoEl) printShowLogoEl.checked = printShowLogo;
+    if (printShowTitleEl) printShowTitleEl.checked = printShowTitle;
+    if (printShowAddressEl) printShowAddressEl.checked = printShowAddress;
+    if (printShowDatetimeEl) printShowDatetimeEl.checked = printShowDatetime;
+    if (printShowCashierEl) printShowCashierEl.checked = printShowCashier;
+    if (printShowKdvEl) printShowKdvEl.checked = printShowKdv;
+    if (printShowBarcodeEl) printShowBarcodeEl.checked = printShowBarcode;
+    if (printShowTaxInfoEl) printShowTaxInfoEl.checked = printShowTaxInfo;
+    if (printShowRegisterNoEl) printShowRegisterNoEl.checked = printShowRegisterNo;
+    if (printMarginLeftEl) printMarginLeftEl.value = printMarginLeft;
+    if (printMarginRightEl) printMarginRightEl.value = printMarginRight;
+    if (printMarginTopEl) printMarginTopEl.value = printMarginTop;
+    if (printMarginBottomEl) printMarginBottomEl.value = printMarginBottom;
+    if (printFooterEl) printFooterEl.value = printFooter;
+    if (printLineStyleEl) printLineStyleEl.value = printLineStyle;
+    if (printFontFamilyEl) printFontFamilyEl.value = printFontFamily;
+    if (printFontSizeEl) printFontSizeEl.value = printFontSizeScale;
+
+    if (printEodShowRefundsEl) printEodShowRefundsEl.checked = printEodShowRefunds;
+    if (printEodShowNetEl) printEodShowNetEl.checked = printEodShowNet;
+    if (printEodShowStatsEl) printEodShowStatsEl.checked = printEodShowStats;
+    if (printEodFooterEl) printEodFooterEl.value = printEodFooter;
+    if (printAutoPaymentEl) printAutoPaymentEl.checked = printAutoPayment;
+
+    // Sistem yazıcılarını getir ve select elementini doldur
+    ipcRenderer.invoke('get-printers').then(printers => {
+        if (printPrinterEl) {
+            printPrinterEl.innerHTML = '<option value="">Varsayılan Yazıcı</option>';
+            printers.forEach(p => {
+                const opt = document.createElement('option');
+                opt.value = p.name;
+                opt.textContent = p.name + (p.isDefault ? ' (Varsayılan)' : '');
+                printPrinterEl.appendChild(opt);
+            });
+            printPrinterEl.value = printPrinter;
+        }
+    }).catch(err => {
+        console.error("Yazıcılar yüklenirken hata:", err);
+    });
+
+    const triggerPreviewUpdate = () => {
+        if (typeof window.updateReceiptLivePreview === 'function') {
+            window.updateReceiptLivePreview();
+        }
+    };
+
+    [printSizeEl, printShowLogoEl, printShowTitleEl, printShowAddressEl, printShowDatetimeEl, printShowCashierEl, printShowKdvEl, printShowBarcodeEl, printShowTaxInfoEl, printShowRegisterNoEl, printMarginLeftEl, printMarginRightEl, printMarginTopEl, printMarginBottomEl, printLineStyleEl, printFontFamilyEl, printFontSizeEl, printEodShowRefundsEl, printEodShowNetEl, printEodShowStatsEl, printAutoPaymentEl].forEach(el => {
+        if (el) el.onchange = triggerPreviewUpdate;
+    });
+
+    if (printFooterEl) printFooterEl.oninput = triggerPreviewUpdate;
+    if (printEodFooterEl) printEodFooterEl.oninput = triggerPreviewUpdate;
+    if (printMarginLeftEl) printMarginLeftEl.oninput = triggerPreviewUpdate;
+    if (printMarginRightEl) printMarginRightEl.oninput = triggerPreviewUpdate;
+    if (printMarginTopEl) printMarginTopEl.oninput = triggerPreviewUpdate;
+    if (printMarginBottomEl) printMarginBottomEl.oninput = triggerPreviewUpdate;
+
+    const btnTabSale = document.getElementById('btn-preview-tab-sale');
+    const btnTabPayment = document.getElementById('btn-preview-tab-payment');
+    const btnTabEod = document.getElementById('btn-preview-tab-eod');
+
+    window.currentReceiptPreviewTab = window.currentReceiptPreviewTab || 'sale';
+
+    const updateTabStyles = () => {
+        [btnTabSale, btnTabPayment, btnTabEod].forEach(b => {
+            if (b) {
+                b.classList.remove('active');
+                b.style.background = 'transparent';
+                b.style.color = 'var(--text-muted, #94a3b8)';
+            }
+        });
+
+        if (window.currentReceiptPreviewTab === 'eod' && btnTabEod) {
+            btnTabEod.classList.add('active');
+            btnTabEod.style.background = '#ec4899';
+            btnTabEod.style.color = '#ffffff';
+        } else if (window.currentReceiptPreviewTab === 'payment' && btnTabPayment) {
+            btnTabPayment.classList.add('active');
+            btnTabPayment.style.background = '#10b981';
+            btnTabPayment.style.color = '#ffffff';
+        } else if (btnTabSale) {
+            btnTabSale.classList.add('active');
+            btnTabSale.style.background = 'var(--primary-color, #10b981)';
+            btnTabSale.style.color = '#ffffff';
+        }
+    };
+
+    if (btnTabSale) {
+        btnTabSale.onclick = () => {
+            window.currentReceiptPreviewTab = 'sale';
+            updateTabStyles();
+            triggerPreviewUpdate();
+        };
+    }
+
+    if (btnTabPayment) {
+        btnTabPayment.onclick = () => {
+            window.currentReceiptPreviewTab = 'payment';
+            updateTabStyles();
+            triggerPreviewUpdate();
+        };
+    }
+
+    if (btnTabEod) {
+        btnTabEod.onclick = () => {
+            window.currentReceiptPreviewTab = 'eod';
+            updateTabStyles();
+            triggerPreviewUpdate();
+        };
+    updateTabStyles();
+    }
+
+    updateTabStyles();
+    setTimeout(triggerPreviewUpdate, 100);
     let scales = [];
     try {
         scales = JSON.parse(localStorage.getItem('scales')) || [];
@@ -44,10 +228,14 @@ function loadSettingsUI() {
     const userEl = document.getElementById('settings-user-name');
     const kdvEl = document.getElementById('settings-kdv-rate');
     const autoPrintEl = document.getElementById('settings-auto-print');
+    const performanceModeEl = document.getElementById('settings-performance-mode');
     const backupIntervalEl = document.getElementById('settings-backup-interval');
     const backupPathEl = document.getElementById('settings-backup-path');
     const touchScaleEl = document.getElementById('settings-touch-scale');
     const quickImageSizeEl = document.getElementById('settings-quick-image-size');
+    const taxOfficeEl = document.getElementById('settings-tax-office');
+    const taxNumberEl = document.getElementById('settings-tax-number');
+    const registerNoEl = document.getElementById('settings-register-no');
     
     const scalePrefixEl = document.getElementById('settings-scale-prefix');
     
@@ -56,10 +244,14 @@ function loadSettingsUI() {
     if (userEl) userEl.value = userName;
     if (kdvEl) kdvEl.value = kdvRate;
     if (autoPrintEl) autoPrintEl.checked = autoPrint;
+    if (performanceModeEl) performanceModeEl.checked = performanceMode;
     if (backupIntervalEl) backupIntervalEl.value = backupInterval;
     if (backupPathEl) backupPathEl.value = backupPath;
     if (touchScaleEl) touchScaleEl.value = touchScale;
     if (quickImageSizeEl) quickImageSizeEl.value = quickImageSize;
+    if (taxOfficeEl) taxOfficeEl.value = taxOffice;
+    if (taxNumberEl) taxNumberEl.value = taxNumber;
+    if (registerNoEl) registerNoEl.value = registerNo;
 
     if (scalePrefixEl) scalePrefixEl.value = scalePrefix;
     
@@ -120,10 +312,16 @@ function loadSettingsUI() {
         posConnTypeEl.onchange = (e) => togglePosFields(e.target.value);
     }
 
+    if (document.getElementById('settings-scale-prefix')) document.getElementById('settings-scale-prefix').value = scalePrefix;
+
     // Terazileri listele
     renderScalesList(scales);
 
-    return { businessName, businessAddress, userName, kdvRate: parseInt(kdvRate), autoPrint, backupInterval, backupPath };
+    return {
+        businessName, businessAddress, userName, kdvRate: parseInt(kdvRate), autoPrint,
+        performanceMode, backupInterval, backupPath, touchScale, quickImageSize,
+        scalePrefix, customerWelcome, customerThankYou, customerColor
+    };
 }
 
 function renderScalesList(scales) {

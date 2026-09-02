@@ -1,0 +1,1 @@
+try { const Database = require('better-sqlite3'); console.log('success'); const { app } = require('electron'); app.quit(); } catch(e) { console.error(e); const { app } = require('electron'); app.quit(); }

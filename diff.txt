@@ -1,0 +1,3448 @@
+﻿diff --git a/database.js b/database.js
+index cdb13b0..9f031c6 100644
+--- a/database.js
++++ b/database.js
+@@ -19,7 +19,8 @@ const initialData = {
+     customer_transactions: [],
+     invoices: [],
+     suppliers: [],
+-    supplier_transactions: []
++    supplier_transactions: [],
++    settings: {}
+ };
+ 
+ let cachedData = null;
+@@ -56,20 +57,25 @@ function tryRecoverFromBackup() {
+             const content = fs.readFileSync(newestBackup.path, 'utf8');
+             const data = JSON.parse(content);
+             
+-            let recoveredData = null;
++            // Yedek format─▒: { db: { products, sales, customers, ... } } veya d├╝z { products, sales, ... }
++            let source = null;
+             if (data.db && data.db.products) {
+-                recoveredData = {
+-                    products: data.db.products,
+-                    sales: data.db.sales || []
+-                };
++                source = data.db;
+             } else if (data.products) {
+-                recoveredData = {
+-                    products: data.products,
+-                    sales: data.sales || []
+-                };
++                source = data;
+             }
+             
+-            if (recoveredData && recoveredData.products) {
++            if (source && source.products) {
++                const recoveredData = {
++                    products:               source.products              || [],
++                    sales:                  source.sales                 || [],
++                    customers:              source.customers             || [],
++                    customer_transactions:  source.customer_transactions || [],
++                    invoices:               source.invoices              || [],
++                    suppliers:              source.suppliers             || [],
++                    supplier_transactions:  source.supplier_transactions || [],
++                    settings:               source.settings              || {}
++                };
+                 console.log("Database recovered successfully from backup:", newestBackup.name);
+                 return recoveredData;
+             }
+@@ -116,6 +122,10 @@ function loadData() {
+             cachedData.supplier_transactions = [];
+             updated = true;
+         }
++        if (!cachedData.settings) {
++            cachedData.settings = {};
++            updated = true;
++        }
+         cachedData.products.forEach(p => {
+             if (p.kdv === undefined) {
+                 p.kdv = 0;
+@@ -372,7 +382,7 @@ const productOps = {
+ 
+ const saleOps = {
+     getAll: () => loadData().sales,
+-    create: (total, items, paymentMethod = 'Nakit', cashierName = '') => {
++    create: (total, items, paymentMethod = 'Nakit', cashierName = '', discount = 0) => {
+         const data = loadData();
+         const newSale = { 
+             id: Date.now(), 
+@@ -380,7 +390,8 @@ const saleOps = {
+             timestamp: new Date().toISOString(), 
+             items, 
+             paymentMethod,
+-            cashier: cashierName 
++            cashier: cashierName,
++            discount: discount || 0
+         };
+         data.sales.push(newSale);
+         items.forEach(item => {
+@@ -450,6 +461,11 @@ const customerOps = {
+ 
+ const invoiceOps = {
+     getAll: () => loadData().invoices || [],
++    getById: (id) => {
++        const data = loadData();
++        if (!data.invoices) return null;
++        return data.invoices.find(i => i.id === id) || null;
++    },
+     create: (invoice) => {
+         const data = loadData();
+         if (!data.invoices) data.invoices = [];
+@@ -474,7 +490,7 @@ const invoiceOps = {
+         // Toptanc─▒ bor├ğ yans─▒tma (E─şer faturada toptanc─▒ belirtilmi┼şse ve ├Âdeme y├Ântemi Veresiye ise)
+         if (invoice.supplierId && invoice.paymentMethod === 'Veresiye') {
+             const transaction = {
+-                id: Date.now().toString() + '_inv',
++                id: invoice.id + '_inv',
+                 supplierId: invoice.supplierId,
+                 type: 'borc',
+                 amount: parseFloat(invoice.totalAmount) || 0,
+@@ -493,6 +509,143 @@ const invoiceOps = {
+         
+         saveData(data);
+         return invoice.id;
++    },
++    delete: (id) => {
++        const data = loadData();
++        if (!data.invoices) data.invoices = [];
++        const invoice = data.invoices.find(i => i.id === id);
++        if (!invoice) return false;
++
++        // Revert product stocks
++        if (invoice.items) {
++            invoice.items.forEach(item => {
++                const product = data.products.find(p => p.barcode === item.barcode);
++                if (product) {
++                    product.stock = (parseFloat(product.stock) || 0) - (parseFloat(item.quantity) || 0);
++                }
++            });
++        }
++
++        // Revert supplier balance and transaction
++        if (invoice.supplierId && invoice.paymentMethod === 'Veresiye') {
++            const transactionId = id + '_inv';
++            const txIndex = data.supplier_transactions ? data.supplier_transactions.findIndex(t => t.id === transactionId) : -1;
++            let txAmount = parseFloat(invoice.totalAmount) || 0;
++            if (txIndex > -1) {
++                txAmount = data.supplier_transactions[txIndex].amount;
++                data.supplier_transactions.splice(txIndex, 1);
++            } else {
++                // Fallback
++                const fallbackIndex = data.supplier_transactions ? data.supplier_transactions.findIndex(t => 
++                    t.supplierId === invoice.supplierId && 
++                    t.type === 'borc' && 
++                    (t.description.includes(invoice.invoiceNumber || '') || t.description.includes(invoice.id))
++                ) : -1;
++                if (fallbackIndex > -1) {
++                    txAmount = data.supplier_transactions[fallbackIndex].amount;
++                    data.supplier_transactions.splice(fallbackIndex, 1);
++                }
++            }
++            
++            if (data.suppliers) {
++                const supplier = data.suppliers.find(s => s.id === invoice.supplierId);
++                if (supplier) {
++                    supplier.balance = (supplier.balance || 0) - txAmount;
++                }
++            }
++        }
++
++        data.invoices = data.invoices.filter(i => i.id !== id);
++        saveData(data);
++        return true;
++    },
++    update: (id, updatedInvoice) => {
++        const data = loadData();
++        if (!data.invoices) data.invoices = [];
++        const idx = data.invoices.findIndex(i => i.id === id);
++        if (idx === -1) return false;
++
++        const oldInvoice = data.invoices[idx];
++
++        // 1. Revert old invoice stocks
++        if (oldInvoice.items) {
++            oldInvoice.items.forEach(item => {
++                const product = data.products.find(p => p.barcode === item.barcode);
++                if (product) {
++                    product.stock = (parseFloat(product.stock) || 0) - (parseFloat(item.quantity) || 0);
++                }
++            });
++        }
++
++        // 2. Revert old invoice supplier transaction and balance
++        if (oldInvoice.supplierId && oldInvoice.paymentMethod === 'Veresiye') {
++            const transactionId = id + '_inv';
++            const txIndex = data.supplier_transactions ? data.supplier_transactions.findIndex(t => t.id === transactionId) : -1;
++            let txAmount = parseFloat(oldInvoice.totalAmount) || 0;
++            if (txIndex > -1) {
++                txAmount = data.supplier_transactions[txIndex].amount;
++                data.supplier_transactions.splice(txIndex, 1);
++            } else {
++                const fallbackIndex = data.supplier_transactions ? data.supplier_transactions.findIndex(t => 
++                    t.supplierId === oldInvoice.supplierId && 
++                    t.type === 'borc' && 
++                    (t.description.includes(oldInvoice.invoiceNumber || '') || t.description.includes(oldInvoice.id))
++                ) : -1;
++                if (fallbackIndex > -1) {
++                    txAmount = data.supplier_transactions[fallbackIndex].amount;
++                    data.supplier_transactions.splice(fallbackIndex, 1);
++                }
++            }
++            
++            if (data.suppliers) {
++                const supplier = data.suppliers.find(s => s.id === oldInvoice.supplierId);
++                if (supplier) {
++                    supplier.balance = (supplier.balance || 0) - txAmount;
++                }
++            }
++        }
++
++        // 3. Apply new updated invoice stocks
++        if (updatedInvoice.items) {
++            updatedInvoice.items.forEach(item => {
++                const product = data.products.find(p => p.barcode === item.barcode);
++                if (product) {
++                    product.stock = (parseFloat(product.stock) || 0) + (parseFloat(item.quantity) || 0);
++                    product.purchasePrice = parseFloat(item.purchasePrice) || 0;
++                    if (item.salePrice !== undefined && parseFloat(item.salePrice) > 0) {
++                        product.price = parseFloat(item.salePrice) || 0;
++                    }
++                }
++            });
++        }
++
++        // 4. Apply new updated invoice supplier transaction and balance
++        if (updatedInvoice.supplierId && updatedInvoice.paymentMethod === 'Veresiye') {
++            const transaction = {
++                id: id + '_inv',
++                supplierId: updatedInvoice.supplierId,
++                type: 'borc',
++                amount: parseFloat(updatedInvoice.totalAmount) || 0,
++                description: `${updatedInvoice.number || updatedInvoice.id} nolu Fatura ile Bor├ğlanma`,
++                timestamp: updatedInvoice.timestamp || new Date().toISOString()
++            };
++            if (!data.supplier_transactions) data.supplier_transactions = [];
++            data.supplier_transactions.push(transaction);
++
++            if (!data.suppliers) data.suppliers = [];
++            const supplier = data.suppliers.find(s => s.id === updatedInvoice.supplierId);
++            if (supplier) {
++                supplier.balance = (supplier.balance || 0) + transaction.amount;
++            }
++        }
++
++        // 5. Update invoice entry
++        updatedInvoice.id = id;
++        updatedInvoice.timestamp = updatedInvoice.timestamp || oldInvoice.timestamp || new Date().toISOString();
++        data.invoices[idx] = updatedInvoice;
++
++        saveData(data);
++        return true;
+     }
+ };
+ 
+@@ -551,8 +704,21 @@ const supplierOps = {
+     }
+ };
+ 
++const settingsOps = {
++    get: () => {
++        const data = loadData();
++        return data.settings || {};
++    },
++    save: (settings) => {
++        const data = loadData();
++        data.settings = { ...(data.settings || {}), ...settings };
++        saveData(data);
++        return true;
++    }
++};
++
+ function clearCache() {
+     cachedData = null;
+ }
+ 
+-module.exports = { initDb, productOps, saleOps, customerOps, invoiceOps, supplierOps, clearCache };
++module.exports = { initDb, productOps, saleOps, customerOps, invoiceOps, supplierOps, settingsOps, clearCache };
+diff --git a/index.html b/index.html
+index fd45b7e..4df8557 100644
+--- a/index.html
++++ b/index.html
+@@ -79,6 +79,9 @@
+                     <button id="pos-mode-toggle" class="theme-toggle" title="Dokunmatik Kasa Modu">
+                         <span class="material-symbols-rounded">tablet_mac</span>
+                     </button>
++                    <button id="shortcuts-guide-btn" class="theme-toggle" title="Klavye K─▒sayollar─▒ (F9)">
++                        <span class="material-symbols-rounded">keyboard_command_key</span>
++                    </button>
+                     <button id="theme-toggle" class="theme-toggle" title="Temay─▒ De─şi┼ştir">
+                         <span class="material-symbols-rounded">dark_mode</span>
+                     </button>
+@@ -147,9 +150,33 @@
+                                 <span id="subtotal" style="font-weight: 600; color: var(--text-main);">0.00 Ôé║</span>
+                             </div>
+                             <div style="display: flex; justify-content: space-between; align-items: center; color: var(--text-muted); font-size: 14px;">
+-                                <span id="tax-label">KDV (%18)</span>
++                                <span id="tax-label">KDV Toplam─▒</span>
+                                 <span id="tax" style="font-weight: 600; color: var(--text-main);">0.00 Ôé║</span>
+                             </div>
++                            <!-- ─░ndirim Sat─▒r─▒ -->
++                            <div id="discount-row" style="display: none; justify-content: space-between; align-items: center; color: #f59e0b; font-size: 13px; font-weight: 700; background: rgba(245,158,11,0.07); border-radius: 8px; padding: 4px 8px;">
++                                <span id="discount-row-label">─░ndirim</span>
++                                <div style="display: flex; align-items: center; gap: 6px;">
++                                    <span id="discount-amount-display">-0.00 Ôé║</span>
++                                    <button id="clear-discount-btn" title="─░ndirimi Kald─▒r" style="background: none; border: none; color: var(--danger); cursor: pointer; display: flex; align-items: center; padding: 0;">
++                                        <span class="material-symbols-rounded" style="font-size: 15px;">close</span>
++                                    </button>
++                                </div>
++                            </div>
++                            <!-- ─░ndirim Uygulama Alan─▒ -->
++                            <div id="discount-input-area" style="background: var(--bg-color); border-radius: 10px; padding: 8px; border: 1px dashed var(--border-color); margin-top: 2px;">
++                                <div style="font-size: 11px; color: var(--text-muted); font-weight: 600; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.3px;">─░ndirim / Kupon Uygula</div>
++                                <div style="display: flex; gap: 5px; align-items: center;">
++                                    <select id="discount-type" style="padding: 5px 4px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--surface-color); color: var(--text-main); font-size: 12px; font-weight: 600; cursor: pointer; outline: none; flex-shrink: 0;">
++                                        <option value="amount">Ôé║ Tutar</option>
++                                        <option value="percent">% Y├╝zde</option>
++                                    </select>
++                                    <input type="number" id="discount-value" placeholder="0" min="0" step="0.01" style="flex: 1; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--surface-color); color: var(--text-main); font-size: 13px; font-weight: 700; outline: none; width: 100%; box-sizing: border-box;">
++                                    <button id="apply-discount-btn" style="padding: 5px 10px; border-radius: 7px; border: none; background: rgba(245,158,11,0.15); color: #f59e0b; font-size: 12px; font-weight: 700; cursor: pointer; flex-shrink: 0; white-space: nowrap; transition: all 0.2s;">
++                                        <span class="material-symbols-rounded" style="font-size: 14px; vertical-align: middle;">check</span> Uygula
++                                    </button>
++                                </div>
++                            </div>
+                         </div>
+                         
+                         <div style="background: var(--primary-color); padding: 12px 16px; border-radius: 16px; box-shadow: 0 8px 20px rgba(16, 185, 129, 0.2);">
+@@ -348,6 +375,9 @@
+                         <button id="export-reports-btn" class="btn btn-secondary" style="padding:4px 10px; font-size:13px; background:var(--bg-color); color:#f9e2af; border:1px solid #f9e2af;">
+                             <span class="material-symbols-rounded" style="font-size:16px;">receipt_long</span> Excel'e Aktar
+                         </button>
++                        <button id="print-end-of-day-btn" class="btn btn-secondary" style="padding:4px 10px; font-size:13px; background:var(--bg-color); color:var(--primary-color); border:1px solid var(--primary-color);">
++                            <span class="material-symbols-rounded" style="font-size:16px;">print</span> G├╝n Sonu Yazd─▒r
++                        </button>
+                         <div id="report-date" style="font-size:12px; color:var(--text-muted); font-weight:500;">Son 7 G├╝n</div>
+                     </div>
+                 </div>
+@@ -368,6 +398,20 @@
+                     </div>
+                 </div>
+ 
++                <!-- Sat─▒┼ş Grafi─şi Paneli -->
++                <div class="cart-card" id="report-chart-container" style="padding: 16px; margin-bottom: 6px; display: flex; flex-direction: column; gap: 8px;">
++                    <div style="display: flex; justify-content: space-between; align-items: center;">
++                        <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
++                            <span class="material-symbols-rounded" style="color: var(--primary-color); font-size: 18px;">bar_chart</span>
++                            G├╝nl├╝k Sat─▒┼ş Trendi (Ciro)
++                        </h3>
++                        <div id="chart-total-info" style="font-size: 12px; color: var(--text-muted); font-weight: 600;"></div>
++                    </div>
++                    <div class="report-chart-wrapper" style="height: 180px; width: 100%; position: relative; margin-top: 4px;">
++                        <div id="report-chart-svg-holder" style="width: 100%; height: 100%;"></div>
++                    </div>
++                </div>
++
+                 <!-- ─░┼şlem Listesi -->
+                 <div class="cart-card" style="padding:0; flex:1; overflow:hidden;">
+                     <div class="table-container">
+@@ -823,12 +867,24 @@
+                         <p style="margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.4;">Anl─▒k veritaban─▒ yede─şi olu┼şturma, dosyadan yedek geri y├╝kleme ve ge├ğmi┼ş otomatik yedek dosyalar─▒n─▒n listesi.</p>
+                         <span style="align-self: flex-end; font-size: 12px; color: #3b82f6; font-weight: 600; display: flex; align-items: center; gap: 4px; margin-top: auto;">Y├Ânet <span class="material-symbols-rounded" style="font-size: 16px;">chevron_right</span></span>
+                     </div>
++
++                    <!-- Yazd─▒rma Tercihleri Butonu -->
++                    <div class="settings-menu-card" data-target="settings-group-printing">
++                        <div style="display: flex; align-items: center; gap: 12px;">
++                            <div style="width: 48px; height: 48px; border-radius: 10px; background: rgba(16, 185, 129, 0.1); color: #10b981; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
++                                <span class="material-symbols-rounded" style="font-size: 28px;">print</span>
++                            </div>
++                            <h3 style="margin: 0; font-size: 16px; font-weight: 600; color: var(--text-main);">Yazd─▒rma Tercihleri</h3>
++                        </div>
++                        <p style="margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.4;">Fi┼ş yaz─▒c─▒s─▒ se├ğimi, sayfa boyutlar─▒ (58mm/80mm/A4), fi┼ş tasar─▒m─▒ ve g├Âsterilecek detaylar─▒n ayarlanmas─▒.</p>
++                        <span style="align-self: flex-end; font-size: 12px; color: #10b981; font-weight: 600; display: flex; align-items: center; gap: 4px; margin-top: auto;">Y├Ânet <span class="material-symbols-rounded" style="font-size: 16px;">chevron_right</span></span>
++                    </div>
+                     
+                     <!-- Main Menu Footer -->
+                     <div style="grid-column: 1 / -1; margin-top: 16px; padding-top: 10px; border-top: 1px dashed var(--border-style); display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-muted); flex-wrap: wrap; gap: 6px;">
+                         <div></div>
+                         <div style="text-align: right;">
+-                            <strong>E-posta:</strong> dejayvebs@gmail.com | <strong>S├╝r├╝m:</strong> <span style="color: var(--primary-color); font-weight: 700;">v2.7.5</span>
++                            <strong>E-posta:</strong> dejayvebs@gmail.com | <strong>S├╝r├╝m:</strong> <span style="color: var(--primary-color); font-weight: 700;">v2.7.8</span>
+                         </div>
+                     </div>
+                 </div>
+@@ -915,7 +971,7 @@
+                         </div>
+                         <div style="flex:1; min-width: 150px;">
+                             <h4 style="margin:0; font-size:13px; color:var(--text-main);">Yaz─▒l─▒m S├╝r├╝m├╝ & G├╝ncelleme</h4>
+-                            <p style="margin:2px 0 0; font-size:11px; color:var(--text-muted);">Aktif S├╝r├╝m: <span id="current-version-text" style="font-weight: 700; color: var(--primary-color);">v2.7.5</span></p>
++                            <p style="margin:2px 0 0; font-size:11px; color:var(--text-muted);">Aktif S├╝r├╝m: <span id="current-version-text" style="font-weight: 700; color: var(--primary-color);">v2.7.8</span></p>
+                         </div>
+                         <div style="display:flex; align-items:center; gap:8px;">
+                             <span id="update-status-text" style="font-size:11px; color:var(--text-muted);"></span>
+@@ -1311,6 +1367,115 @@
+                         </button>
+                     </div>
+                 </div>
++
++                <!-- Yazd─▒rma Tercihleri Grubu -->
++                <div id="settings-group-printing" class="cart-card" style="display: none; padding: 16px; gap: 16px; max-width: 1000px; margin: 0 auto; flex-direction: column;">
++                    <div>
++                        <h3 style="font-size:13px; margin:0 0 12px 0; color:var(--primary-color); display:flex; align-items:center; gap:6px;">
++                            <span class="material-symbols-rounded" style="font-size:18px;">print</span>
++                            Yazd─▒rma Tercihleri
++                        </h3>
++                        
++                        <div style="display: grid; grid-template-columns: 1fr 1.2fr; gap: 20px;">
++                            <!-- Sol S├╝tun: Ayarlar Formu -->
++                            <div style="display: flex; flex-direction: column; gap: 12px;">
++                                <div class="form-group">
++                                    <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Yaz─▒c─▒ Se├ğimi</label>
++                                    <select id="settings-print-printer" style="width:100%; padding:8px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none; cursor:pointer;">
++                                        <option value="">Varsay─▒lan Yaz─▒c─▒</option>
++                                    </select>
++                                </div>
++                                
++                                <div class="form-group">
++                                    <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Fi┼ş Boyutu</label>
++                                    <select id="settings-print-size" style="width:100%; padding:8px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none; cursor:pointer;">
++                                        <option value="58mm">58mm Termal Fi┼ş</option>
++                                        <option value="80mm" selected>80mm Termal Fi┼ş</option>
++                                        <option value="A4">A4 Belge</option>
++                                    </select>
++                                </div>
++
++                                <div class="form-group">
++                                    <label style="display:block; margin-bottom:6px; font-weight:600; font-size:12px; color:var(--text-muted);">Fi┼şte G├Âsterilecek Bilgiler</label>
++                                    <div style="display: flex; flex-direction: column; gap: 8px; background: rgba(0,0,0,0.15); padding: 10px; border-radius: 8px; border: var(--border-style);">
++                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
++                                            <input type="checkbox" id="settings-print-show-logo" checked style="width: 15px; height: 15px; cursor: pointer;">
++                                            <span>Logo G├Âster</span>
++                                        </label>
++                                        <!-- Logo Y├╝kleme Alan─▒ -->
++                                        <div id="logo-upload-area" style="display: flex; flex-direction: column; gap: 6px; padding: 8px; background: rgba(0,0,0,0.1); border-radius: 8px; border: 1px dashed var(--border-color);">
++                                            <div style="display: flex; align-items: center; gap: 8px;">
++                                                <div id="logo-preview-container" style="width: 48px; height: 48px; border-radius: 8px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0;">
++                                                    <span id="logo-preview-emoji" class="material-symbols-rounded" style="font-size: 24px; color: var(--text-muted);">store</span>
++                                                    <img id="logo-preview-img" src="" alt="Logo" style="width: 100%; height: 100%; object-fit: contain; display: none;">
++                                                </div>
++                                                <div style="display: flex; flex-direction: column; gap: 5px; flex: 1;">
++                                                    <button id="upload-logo-btn" style="padding: 5px 10px; border-radius: 7px; border: 1px solid var(--primary-color); background: rgba(16,185,129,0.1); color: var(--primary-color); font-size: 12px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 4px; transition: all 0.2s;">
++                                                        <span class="material-symbols-rounded" style="font-size: 15px;">upload</span> G├Ârsel Se├ğ
++                                                    </button>
++                                                    <button id="delete-logo-btn" style="padding: 5px 10px; border-radius: 7px; border: 1px solid var(--danger); background: rgba(239,68,68,0.07); color: var(--danger); font-size: 12px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 4px; transition: all 0.2s;">
++                                                        <span class="material-symbols-rounded" style="font-size: 15px;">delete</span> Logo Sil
++                                                    </button>
++                                                </div>
++                                            </div>
++                                            <div style="font-size: 10px; color: var(--text-muted); line-height: 1.4;">PNG veya JPG se├ğin. Termal bask─▒da otomatik siyah-beyaza ├ğevrilir.</div>
++                                        </div>
++                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
++                                            <input type="checkbox" id="settings-print-show-title" checked style="width: 15px; height: 15px; cursor: pointer;">
++                                            <span>─░┼şyeri ├£nvan─▒ G├Âster</span>
++                                        </label>
++                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
++                                            <input type="checkbox" id="settings-print-show-address" checked style="width: 15px; height: 15px; cursor: pointer;">
++                                            <span>Adres Bilgisini G├Âster</span>
++                                        </label>
++                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
++                                            <input type="checkbox" id="settings-print-show-datetime" checked style="width: 15px; height: 15px; cursor: pointer;">
++                                            <span>Tarih & Saat G├Âster</span>
++                                        </label>
++                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
++                                            <input type="checkbox" id="settings-print-show-cashier" checked style="width: 15px; height: 15px; cursor: pointer;">
++                                            <span>Kasiyer ─░smini G├Âster</span>
++                                        </label>
++                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
++                                            <input type="checkbox" id="settings-print-show-kdv" checked style="width: 15px; height: 15px; cursor: pointer;">
++                                            <span>KDV Detaylar─▒n─▒ G├Âster</span>
++                                        </label>
++                                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; color: var(--text-main);">
++                                            <input type="checkbox" id="settings-print-show-barcode" checked style="width: 15px; height: 15px; cursor: pointer;">
++                                            <span>Alt Barkod G├Âster</span>
++                                        </label>
++                                    </div>
++                                </div>
++                                
++                                <div class="form-group">
++                                    <label style="display:block; margin-bottom:4px; font-weight:500; font-size:12px; color: var(--text-muted);">Fi┼ş Alt Yaz─▒s─▒ (Footer)</label>
++                                    <textarea id="settings-print-footer" placeholder="─░yi g├╝nler dileriz. Yine bekleriz..." rows="2" style="width:100%; padding:8px 10px; border-radius:8px; border:var(--border-style); background:var(--bg-color); color:var(--text-main); font-family:inherit; font-size:13px; outline:none; resize:none; box-sizing:border-box;"></textarea>
++                                </div>
++                            </div>
++                            
++                            <!-- Sa─ş S├╝tun: Canl─▒ Fi┼ş ├ûnizleme -->
++                            <div style="display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 12px; background: rgba(0,0,0,0.25); border-radius: 12px; border: var(--border-style); min-height: 450px;">
++                                <h4 style="margin:0 0 10px 0; font-size:12px; color:var(--text-muted); font-weight:600; display:flex; align-items:center; gap:4px; align-self: flex-start;">
++                                    <span class="material-symbols-rounded" style="font-size: 16px;">visibility</span> Canl─▒ Fi┼ş ├ûnizleme
++                                </h4>
++                                <div style="flex: 1; width: 100%; display: flex; justify-content: center; align-items: flex-start; overflow-y: auto; max-height: 480px; padding: 4px; background: #0b0f19; border-radius: 8px; border: 1px solid rgba(255,255,255,0.05);">
++                                    <div id="receipt-live-preview" class="receipt-paper-preview">
++                                        <!-- Canl─▒ fi┼ş HTML i├ğeri─şi buraya y├╝klenecek -->
++                                    </div>
++                                </div>
++                            </div>
++                        </div>
++                    </div>
++                    
++                    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px; border-top:1px solid var(--border-style); padding-top:12px;">
++                        <button class="btn btn-secondary btn-settings-group-back" style="padding:6px 14px; font-size:13px; border-radius:8px; display:flex; align-items:center; gap:4px;">
++                            <span class="material-symbols-rounded" style="font-size:16px;">arrow_back</span> Geri
++                        </button>
++                        <button class="btn btn-primary save-settings-btn-shared" style="padding:6px 16px; font-size:13px; border-radius:8px; display:flex; align-items:center; gap:4px;">
++                            <span class="material-symbols-rounded" style="font-size:16px;">save</span> Ayarlar─▒ Kaydet
++                        </button>
++                    </div>
++                </div>
+             </section>
+         </main>
+     </div>
+@@ -2164,6 +2329,54 @@
+         </div>
+     </div>
+ 
++    <!-- Keyboard Shortcuts Modal -->
++    <div id="shortcuts-modal" class="modal">
++        <div class="modal-content" style="max-width: 500px; padding: 20px; border-radius: 12px; position: relative;">
++            <span class="material-symbols-rounded close-modal" style="position: absolute; right: 16px; top: 16px; cursor: pointer; color: var(--text-muted);">close</span>
++            <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px; border-bottom: 1px dashed var(--border-style); padding-bottom: 12px;">
++                <div style="width: 36px; height: 36px; border-radius: 8px; background: rgba(59, 130, 246, 0.1); color: var(--primary-color); display: flex; align-items: center; justify-content: center;">
++                    <span class="material-symbols-rounded">keyboard</span>
++                </div>
++                <h2 style="margin: 0; font-size: 18px; font-weight: 700; color: var(--text-main);">Klavye K─▒sayollar─▒ Rehberi</h2>
++            </div>
++            
++            <div style="display: flex; flex-direction: column; gap: 12px;">
++                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
++                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Fiyat G├Âr Ekran─▒n─▒ A├ğ</span>
++                    <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F1</kbd>
++                </div>
++                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
++                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Sepeti Ask─▒ya Al</span>
++                    <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F2</kbd>
++                </div>
++                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
++                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">K─▒sayol Rehberini G├Âster / Gizle</span>
++                    <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F9</kbd>
++                </div>
++                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
++                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Sat─▒┼ş─▒ Tamamla / ├ûdeme Al</span>
++                    <div style="display: flex; gap: 4px;">
++                        <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F10</kbd>
++                        <span style="color: var(--text-muted); font-size: 12px; align-self: center;">veya</span>
++                        <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">F12</kbd>
++                    </div>
++                </div>
++                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
++                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">A├ğ─▒k Pencereleri / Modallar─▒ Kapat</span>
++                    <kbd style="background: var(--bg-color); border: 1px solid var(--border-style); border-bottom: 3px solid var(--border-style); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; font-weight: bold; color: var(--primary-color);">ESC</kbd>
++                </div>
++                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-style);">
++                    <span style="font-size: 13px; font-weight: 600; color: var(--text-main);">Otomatik Barkod Yakalama</span>
++                    <span style="font-size: 12px; color: var(--text-muted); text-align: right;">Herhangi bir pencere a├ğ─▒k de─şilken do─şrudan barkodu yazmaya ba┼şlay─▒n.</span>
++                </div>
++            </div>
++            
++            <div style="margin-top: 16px; text-align: right;">
++                <button type="button" class="btn btn-secondary close-modal" style="padding: 8px 16px; border-radius: 8px; font-size: 13px; width: 100%;">Anlad─▒m</button>
++            </div>
++        </div>
++    </div>
++
+     <script>
+         if (typeof module === 'object') {
+             window.tempModule = module;
+diff --git a/js/actions.js b/js/actions.js
+index a42e404..bda1c11 100644
+--- a/js/actions.js
++++ b/js/actions.js
+@@ -3,11 +3,11 @@ const { ipcRenderer } = require('electron');
+ const { showToast, showCustomConfirm } = require('./utils');
+ const { addNotification } = require('./notifications');
+ 
+-async function checkout(cart, total, paymentMethod = 'Nakit', cashierName = '') {
++async function checkout(cart, total, paymentMethod = 'Nakit', cashierName = '', discount = 0) {
+     if (cart.length === 0) return false;
+     
+     try {
+-        const saleId = await ipcRenderer.invoke('complete-sale', { total, items: cart, paymentMethod, cashier: cashierName });
++        const saleId = await ipcRenderer.invoke('complete-sale', { total, items: cart, paymentMethod, cashier: cashierName, discount: discount || 0 });
+         if (saleId) {
+             addNotification(`Sat─▒┼ş Tamamland─▒: ${total.toFixed(2)} Ôé║`, "sale");
+             return saleId;
+@@ -95,12 +95,20 @@ async function importExcel() {
+ 
+ async function performBackup() {
+     try {
+-        const result = await ipcRenderer.invoke('perform-backup');
+-        if (result) {
+-            showToast("Yedekleme ba┼şar─▒l─▒.");
+-            addNotification("Sistem yede─şi al─▒nd─▒.", "sync");
++        // perform-backup IPC kanal─▒ kald─▒r─▒ld─▒; do─şrudan renderer'daki runBackup kullan─▒l─▒yor
++        if (typeof window.runBackup === 'function') {
++            const result = await window.runBackup(true);
++            if (result) {
++                showToast("Yedekleme ba┼şar─▒l─▒.");
++                addNotification("Sistem yede─şi al─▒nd─▒.", "sync");
++            } else {
++                showToast("Yedekleme s─▒ras─▒nda bir sorun olu┼ştu.", "error");
++            }
++        } else {
++            showToast("Yedekleme fonksiyonu bulunamad─▒.", "error");
+         }
+     } catch (err) {
++        console.error("performBackup error:", err);
+         showToast("Yedekleme hatas─▒.", "error");
+     }
+ }
+diff --git a/js/cart.js b/js/cart.js
+index f86506c..97a25ae 100644
+--- a/js/cart.js
++++ b/js/cart.js
+@@ -1,8 +1,22 @@
+ // Market POS - Cart Management Logic
+ let cart = [];
++let cartDiscount = { type: 'none', value: 0 }; // type: 'none' | 'percent' | 'amount'
+ 
+ function getCart() { return cart; }
+-function clearCart() { cart = []; }
++function clearCart() { cart = []; cartDiscount = { type: 'none', value: 0 }; }
++
++function getDiscount() { return cartDiscount; }
++function setDiscount(type, value) {
++    const v = parseFloat(value) || 0;
++    if (v <= 0 || type === 'none') {
++        cartDiscount = { type: 'none', value: 0 };
++    } else {
++        cartDiscount = { type, value: v };
++    }
++}
++function clearDiscount() {
++    cartDiscount = { type: 'none', value: 0 };
++}
+ 
+ function addToCart(product, quantity = 1) {
+     const existingItem = cart.find(item => item.barcode === product.barcode);
+@@ -17,7 +31,9 @@ function addToCart(product, quantity = 1) {
+             price: product.price,
+             quantity: amountToAdd,
+             unit: product.unit || 'adet',
+-            kdv: product.kdv !== undefined ? product.kdv : undefined
++            kdv: product.kdv !== undefined ? product.kdv : undefined,
++            stock: product.stock !== undefined ? parseFloat(product.stock) : undefined,
++            criticalStock: product.criticalStock !== undefined ? parseFloat(product.criticalStock) : undefined
+         });
+     }
+     return cart;
+@@ -59,8 +75,19 @@ function calculateTotals(defaultKdvRate) {
+         totalTax += itemTax;
+     });
+ 
+-    const total = subtotal + totalTax;
+-    return { subtotal, tax: totalTax, total };
++    const subtotalWithTax = subtotal + totalTax;
++
++    // ─░ndirim hesaplama
++    let discountAmount = 0;
++    if (cartDiscount.type === 'percent') {
++        discountAmount = subtotalWithTax * (cartDiscount.value / 100);
++    } else if (cartDiscount.type === 'amount') {
++        discountAmount = Math.min(cartDiscount.value, subtotalWithTax);
++    }
++    discountAmount = Math.max(0, discountAmount);
++
++    const total = subtotalWithTax - discountAmount;
++    return { subtotal, tax: totalTax, discountAmount, total };
+ }
+ 
+ module.exports = { 
+@@ -70,5 +97,9 @@ module.exports = {
+     removeFromCart, 
+     changeQty, 
+     setQty,
+-    calculateTotals 
++    calculateTotals,
++    getDiscount,
++    setDiscount,
++    clearDiscount
+ };
++
+diff --git a/js/ui.js b/js/ui.js
+index 34f8c6e..6d2a3fc 100644
+--- a/js/ui.js
++++ b/js/ui.js
+@@ -32,6 +32,69 @@ function loadSettingsUI() {
+     const quickImageSize = localStorage.getItem('quickItemImageSize') || '64';
+     
+     const scalePrefix = localStorage.getItem('scalePrefix') || '27';
++    
++    // Yazd─▒rma Ayarlar─▒n─▒ Y├╝kle
++    const printPrinter = localStorage.getItem('printPrinter') || '';
++    const printSize = localStorage.getItem('printSize') || '80mm';
++    const printShowLogo = localStorage.getItem('printShowLogo') !== 'false';
++    const printShowTitle = localStorage.getItem('printShowTitle') !== 'false';
++    const printShowAddress = localStorage.getItem('printShowAddress') !== 'false';
++    const printShowDatetime = localStorage.getItem('printShowDatetime') !== 'false';
++    const printShowCashier = localStorage.getItem('printShowCashier') !== 'false';
++    const printShowKdv = localStorage.getItem('printShowKdv') !== 'false';
++    const printShowBarcode = localStorage.getItem('printShowBarcode') !== 'false';
++    const printFooter = localStorage.getItem('printFooter') || '─░yi g├╝nler dileriz. Yine bekleriz...';
++
++    const printPrinterEl = document.getElementById('settings-print-printer');
++    const printSizeEl = document.getElementById('settings-print-size');
++    const printShowLogoEl = document.getElementById('settings-print-show-logo');
++    const printShowTitleEl = document.getElementById('settings-print-show-title');
++    const printShowAddressEl = document.getElementById('settings-print-show-address');
++    const printShowDatetimeEl = document.getElementById('settings-print-show-datetime');
++    const printShowCashierEl = document.getElementById('settings-print-show-cashier');
++    const printShowKdvEl = document.getElementById('settings-print-show-kdv');
++    const printShowBarcodeEl = document.getElementById('settings-print-show-barcode');
++    const printFooterEl = document.getElementById('settings-print-footer');
++
++    if (printSizeEl) printSizeEl.value = printSize;
++    if (printShowLogoEl) printShowLogoEl.checked = printShowLogo;
++    if (printShowTitleEl) printShowTitleEl.checked = printShowTitle;
++    if (printShowAddressEl) printShowAddressEl.checked = printShowAddress;
++    if (printShowDatetimeEl) printShowDatetimeEl.checked = printShowDatetime;
++    if (printShowCashierEl) printShowCashierEl.checked = printShowCashier;
++    if (printShowKdvEl) printShowKdvEl.checked = printShowKdv;
++    if (printShowBarcodeEl) printShowBarcodeEl.checked = printShowBarcode;
++    if (printFooterEl) printFooterEl.value = printFooter;
++
++    // Sistem yaz─▒c─▒lar─▒n─▒ getir ve select elementini doldur
++    ipcRenderer.invoke('get-printers').then(printers => {
++        if (printPrinterEl) {
++            printPrinterEl.innerHTML = '<option value="">Varsay─▒lan Yaz─▒c─▒</option>';
++            printers.forEach(p => {
++                const opt = document.createElement('option');
++                opt.value = p.name;
++                opt.textContent = p.name + (p.isDefault ? ' (Varsay─▒lan)' : '');
++                printPrinterEl.appendChild(opt);
++            });
++            printPrinterEl.value = printPrinter;
++        }
++    }).catch(err => {
++        console.error("Yaz─▒c─▒lar y├╝klenirken hata:", err);
++    });
++
++    const triggerPreviewUpdate = () => {
++        if (typeof window.updateReceiptLivePreview === 'function') {
++            window.updateReceiptLivePreview();
++        }
++    };
++
++    [printSizeEl, printShowLogoEl, printShowTitleEl, printShowAddressEl, printShowDatetimeEl, printShowCashierEl, printShowKdvEl, printShowBarcodeEl].forEach(el => {
++        if (el) el.onchange = triggerPreviewUpdate;
++    });
++
++    if (printFooterEl) printFooterEl.oninput = triggerPreviewUpdate;
++
++    setTimeout(triggerPreviewUpdate, 100);
+     let scales = [];
+     try {
+         scales = JSON.parse(localStorage.getItem('scales')) || [];
+diff --git a/main.js b/main.js
+index f8c5155..2bdff88 100644
+--- a/main.js
++++ b/main.js
+@@ -1,6 +1,65 @@
+ const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
++app.name = "De-Ja Market Yaz─▒l─▒mlar─▒";
+ const { autoUpdater } = require('electron-updater');
+ const path = require('path');
++const fs = require('fs');
++
++// File logger for main process
++let logFile = null;
++try {
++    logFile = path.join(app.getPath('userData'), 'app_runtime.log');
++    fs.writeFileSync(logFile, '--- App Start ---\n', 'utf8');
++} catch (e) {
++    // Silently ignore if writing is not possible (e.g. startup timing/permissions)
++}
++
++const originalLog = console.log;
++const originalError = console.error;
++
++console.log = (...args) => {
++    originalLog(...args);
++    if (logFile) {
++        try {
++            fs.appendFileSync(logFile, args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ') + '\n');
++        } catch (e) {}
++    }
++};
++
++console.error = (...args) => {
++    originalError(...args);
++    if (logFile) {
++        try {
++            fs.appendFileSync(logFile, '[ERROR] ' + args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ') + '\n');
++        } catch (e) {}
++    }
++};
++
++// Global hata yakalay─▒c─▒lar─▒ (├£retim a┼şamas─▒nda olu┼şan ├ğ├Âkmeleri g├Ârmek i├ğin)
++process.on('uncaughtException', (error) => {
++    const errMsg = error.stack || error.message || String(error);
++    if (logFile) {
++        try {
++            fs.appendFileSync(logFile, '[CRASH] Uncaught Exception: ' + errMsg + '\n');
++        } catch (e) {}
++    }
++    dialog.showErrorBox(
++        'Ana S├╝re├ğ Hatas─▒ (Uncaught Exception)',
++        errMsg
++    );
++});
++
++process.on('unhandledRejection', (reason, promise) => {
++    const errMsg = String(reason);
++    if (logFile) {
++        try {
++            fs.appendFileSync(logFile, '[CRASH] Unhandled Rejection: ' + errMsg + '\n');
++        } catch (e) {}
++    }
++    dialog.showErrorBox(
++        'Ana S├╝re├ğ Hatas─▒ (Unhandled Rejection)',
++        errMsg
++    );
++});
+ 
+ // Men├╝ ├ğubu─şunu tamamen kald─▒r
+ Menu.setApplicationMenu(null);
+@@ -11,7 +70,6 @@ const express = require('express');
+ const cors = require('cors');
+ const http = require('http');
+ const { Server } = require('socket.io');
+-const internalIp = require('internal-ip');
+ 
+ let io;
+ let server;
+@@ -27,7 +85,12 @@ function broadcastToAll(channel, data) {
+ }
+ 
+ // Donan─▒m h─▒zland─▒rmay─▒ kapat (Baz─▒ bilgisayarlarda olu┼şan g├Âr├╝nt├╝ bozulmalar─▒n─▒ engeller)
+-// app.disableHardwareAcceleration(); // Donan─▒m h─▒zland─▒rmay─▒ a├ğ (Daha ak─▒c─▒ bir deneyim i├ğin)
++app.disableHardwareAcceleration();
++app.commandLine.appendSwitch('disable-gpu');
++app.commandLine.appendSwitch('disable-software-rasterizer');
++app.commandLine.appendSwitch('disable-gpu-compositing');
++app.commandLine.appendSwitch('disable-gpu-rasterization');
++app.commandLine.appendSwitch('disable-gpu-sandbox');
+ 
+ function createWindow() {
+     mainWindow = new BrowserWindow({
+@@ -42,11 +105,11 @@ function createWindow() {
+         },
+         title: "Market Barkod Sat─▒┼ş Program─▒",
+         backgroundColor: '#0f172a',
+-        show: false
++        show: true
+     });
+ 
+     mainWindow.loadFile(path.join(__dirname, 'index.html'));
+-    mainWindow.once('ready-to-show', () => mainWindow.show());
++    // mainWindow.webContents.openDevTools(); // Sadece geli┼ştirme s─▒ras─▒nda a├ğ─▒k
+ }
+ 
+ // Veritaban─▒n─▒ ba┼şlat
+@@ -89,6 +152,26 @@ app.whenReady().then(() => {
+     });
+ 
+     // IPC Handlers
++    ipcMain.handle('get-db-settings', async () => {
++        try {
++            return db.settingsOps.get();
++        } catch (e) {
++            console.error("Main: get-db-settings error:", e);
++            return {};
++        }
++    });
++
++    ipcMain.handle('save-db-settings', async (e, settings) => {
++        try {
++            const res = db.settingsOps.save(settings);
++            if (res) broadcastToAll('refresh-data');
++            return res;
++        } catch (e) {
++            console.error("Main: save-db-settings error:", e);
++            return false;
++        }
++    });
++
+     ipcMain.handle('get-products', async () => {
+         try {
+             return db.productOps.getAll();
+@@ -153,7 +236,7 @@ app.whenReady().then(() => {
+     ipcMain.handle('complete-sale', async (e, data) => {
+         try {
+             console.log("Main: Processing sale of", data.total);
+-            const saleId = db.saleOps.create(data.total, data.items, data.paymentMethod, data.cashier);
++            const saleId = db.saleOps.create(data.total, data.items, data.paymentMethod, data.cashier, data.discount || 0);
+             console.log("Main: Sale completed with ID:", saleId);
+             if (saleId) broadcastToAll('refresh-data');
+             return saleId;
+@@ -225,7 +308,13 @@ app.whenReady().then(() => {
+ 
+     ipcMain.handle('save-invoice', async (e, invoice) => {
+         try {
+-            const res = db.invoiceOps.create(invoice);
++            let res;
++            const existing = invoice.id ? db.invoiceOps.getById(invoice.id) : null;
++            if (existing) {
++                res = db.invoiceOps.update(invoice.id, invoice);
++            } else {
++                res = db.invoiceOps.create(invoice);
++            }
+             if (res) broadcastToAll('refresh-data');
+             return res;
+         } catch (e) {
+@@ -234,6 +323,26 @@ app.whenReady().then(() => {
+         }
+     });
+ 
++    ipcMain.handle('delete-invoice', async (e, id) => {
++        try {
++            const res = db.invoiceOps.delete(id);
++            if (res) broadcastToAll('refresh-data');
++            return res;
++        } catch (e) {
++            console.error("Main: delete-invoice error:", e);
++            return false;
++        }
++    });
++
++    ipcMain.handle('get-printers', async (event) => {
++        try {
++            return await event.sender.getPrintersAsync();
++        } catch (e) {
++            console.error("Main: get-printers error:", e);
++            return [];
++        }
++    });
++
+     ipcMain.handle('get-suppliers', async () => {
+         try {
+             return db.supplierOps.getAll();
+@@ -338,6 +447,7 @@ app.whenReady().then(() => {
+ 
+     // PDF Export
+     ipcMain.handle('save-to-pdf', async (event, { html, fileName, landscape }) => {
++        let tempWin = null;
+         try {
+             const { filePath } = await dialog.showSaveDialog({
+                 defaultPath: fileName,
+@@ -345,18 +455,14 @@ app.whenReady().then(() => {
+             });
+ 
+             if (filePath) {
+-                const fs = require('fs');
+-                const path = require('path');
+                 const tempDir = app.getPath('temp');
+                 const tempHtmlPath = path.join(tempDir, 'temp-print.html');
+                 
+-                // Write HTML to temp directory
+                 fs.writeFileSync(tempHtmlPath, html, 'utf8');
+ 
+-                const tempWin = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true } });
++                tempWin = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true } });
+                 await tempWin.loadURL(`file://${tempHtmlPath}`);
+                 
+-                // Sayfan─▒n y├╝klenmesi ve ├ğizimlerin render edilmesi i├ğin k─▒sa bir s├╝re bekle
+                 await new Promise(resolve => setTimeout(resolve, 300));
+                 
+                 const data = await tempWin.webContents.printToPDF({
+@@ -367,12 +473,8 @@ app.whenReady().then(() => {
+                 });
+                 
+                 fs.writeFileSync(filePath, data);
+-                tempWin.close();
+ 
+-                // Clean up temp file
+-                try {
+-                    fs.unlinkSync(tempHtmlPath);
+-                } catch(e) {}
++                try { fs.unlinkSync(tempHtmlPath); } catch(e) {}
+                 
+                 return true;
+             }
+@@ -380,42 +482,39 @@ app.whenReady().then(() => {
+         } catch (err) {
+             console.error("PDF kaydetme hatas─▒:", err);
+             throw err;
++        } finally {
++            if (tempWin && !tempWin.isDestroyed()) tempWin.close();
+         }
+     });
+ 
+     // Fi┼ş / Etiket Yazd─▒rma
+-    ipcMain.handle('print-label-sheet', async (event, { html, silent }) => {
++    ipcMain.handle('print-label-sheet', async (event, { html, silent, printerName }) => {
++        let printWin = null;
+         try {
+-            const fs = require('fs');
+-            const path = require('path');
+             const tempDir = app.getPath('temp');
+             const tempHtmlPath = path.join(tempDir, 'temp-print.html');
+             
+-            // Write HTML to temp directory
+             fs.writeFileSync(tempHtmlPath, html, 'utf8');
+ 
+-            const printWin = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true } });
++            printWin = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true } });
+             await printWin.loadURL(`file://${tempHtmlPath}`);
+             
+-            // Sayfan─▒n y├╝klenmesi ve ├ğizimlerin render edilmesi i├ğin k─▒sa bir s├╝re bekle
+             await new Promise(resolve => setTimeout(resolve, 300));
+  
+-            // Yazd─▒r komutunu g├Ânder
+             printWin.webContents.print({ 
+                 silent: !!silent, 
+                 printBackground: true, 
+-                deviceName: '',
++                deviceName: printerName || '',
+                 margins: { marginType: 'none' }
+             }, (success, failureReason) => {
+-                printWin.close();
+-                try {
+-                    fs.unlinkSync(tempHtmlPath);
+-                } catch(e) {}
+                 if (!success) console.error("Yazd─▒rma ba┼şar─▒s─▒z:", failureReason);
++                if (printWin && !printWin.isDestroyed()) printWin.close();
++                try { fs.unlinkSync(tempHtmlPath); } catch(e) {}
+             });
+             return true;
+         } catch (err) {
+             console.error("Yazd─▒rma hatas─▒:", err);
++            if (printWin && !printWin.isDestroyed()) printWin.close();
+             throw err;
+         }
+     });
+@@ -533,17 +632,28 @@ app.whenReady().then(() => {
+ 
+     ipcMain.handle('restore-db-data', async (event, dbData) => {
+         try {
+-            const fs = require('fs');
+             const userDataPath = app.getPath('userData');
+             const targetFile = path.join(userDataPath, 'market_data.json');
+             
+-            // Save a pre-restore backup for safety
++            // Geri y├╝kleme ├Âncesi g├╝venlik yede─şi al
+             const tempBackup = path.join(userDataPath, 'pre_restore_backup.json');
+             if (fs.existsSync(targetFile)) {
+                 fs.copyFileSync(targetFile, tempBackup);
+             }
+             
+-            fs.writeFileSync(targetFile, JSON.stringify(dbData, null, 4), 'utf8');
++            // G├Ânderilen veriden t├╝m tablolar─▒ ├ğ─▒kar
++            const restoredDb = {
++                products:               dbData.products              || [],
++                sales:                  dbData.sales                 || [],
++                customers:              dbData.customers             || [],
++                customer_transactions:  dbData.customer_transactions || [],
++                invoices:               dbData.invoices              || [],
++                suppliers:              dbData.suppliers             || [],
++                supplier_transactions:  dbData.supplier_transactions || [],
++                settings:               dbData.settings              || {}
++            };
++            
++            fs.writeFileSync(targetFile, JSON.stringify(restoredDb, null, 4), 'utf8');
+             db.clearCache();
+             broadcastToAll('refresh-data');
+             return true;
+@@ -755,11 +865,25 @@ app.whenReady().then(() => {
+                 socket.connect(port, host);
+             });
+         } else {
+-            await new Promise(resolve => setTimeout(resolve, 2000));
+-            return { success: true, message: '─░┼şlem Ba┼şar─▒l─▒' };
++            // Seri port (COM) ba─şlant─▒s─▒ ┼şu an desteklenmiyor
++            return { 
++                success: false, 
++                message: `Seri Port (${comPort}) ba─şlant─▒s─▒ ┼şu an desteklenmiyor. L├╝tfen TCP/IP veya Sim├╝lat├Âr modunu kullan─▒n.` 
++            };
+         }
+     });
+ 
++    // Manuel / Mod├╝l yedekleme i├ğin IPC kanal─▒ (actions.js'den ├ğa─şr─▒l─▒r)
++    ipcMain.handle('perform-backup', async () => {
++        // Renderer taraf─▒ndaki window.runBackup() ├ğal─▒┼şt─▒r─▒lmal─▒.
++        // Bu kanal sadece renderer'daki window.runBackup'u tetiklemek i├ğin
++        // vard─▒r; as─▒l i┼ş renderer'da yap─▒l─▒r (IPC invoke ile yap─▒lan
++        // save-backup-file zaten var). Bu handler "ba┼şar─▒l─▒" d├Ând├╝rerek
++        // renderer taraf─▒nda window.runBackup() ├ğa─şr─▒lmas─▒n─▒ sa─şlar.
++        broadcastToAll('trigger-manual-backup', {});
++        return true;
++    });
++
+     ipcMain.handle('upload-quick-item-image', async () => {
+         try {
+             const result = await dialog.showOpenDialog({
+@@ -770,7 +894,6 @@ app.whenReady().then(() => {
+ 
+             if (result.canceled || result.filePaths.length === 0) return null;
+ 
+-            const fs = require('fs');
+             const sourcePath = result.filePaths[0];
+             const ext = path.extname(sourcePath);
+             const uniqueName = `quick_item_${Date.now()}${ext}`;
+@@ -784,6 +907,73 @@ app.whenReady().then(() => {
+         }
+     });
+ 
++    ipcMain.handle('upload-business-logo', async () => {
++        try {
++            const result = await dialog.showOpenDialog({
++                properties: ['openFile'],
++                filters: [{ name: 'Resim Dosyalar─▒', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
++                title: 'Ma─şaza Logosu Se├ğin'
++            });
++
++            if (result.canceled || result.filePaths.length === 0) return null;
++
++            const sourcePath = result.filePaths[0];
++            const ext = path.extname(sourcePath);
++
++            // assets/logo klas├Âr├╝ yoksa olu┼ştur
++            const logoDir = path.join(__dirname, 'assets', 'logo');
++            if (!fs.existsSync(logoDir)) fs.mkdirSync(logoDir, { recursive: true });
++
++            const destName = `business_logo${ext}`;
++            const destPath = path.join(logoDir, destName);
++            fs.copyFileSync(sourcePath, destPath);
++
++            // Base64 olarak d├Ând├╝r (termal yaz─▒c─▒ embed i├ğin)
++            const imageData = fs.readFileSync(destPath);
++            const mimeType = ext.toLowerCase() === '.png' ? 'image/png' : 'image/jpeg';
++            const base64 = `data:${mimeType};base64,${imageData.toString('base64')}`;
++
++            return { fileName: destName, base64 };
++        } catch (err) {
++            console.error("Logo y├╝kleme hatas─▒:", err);
++            throw err;
++        }
++    });
++
++    ipcMain.handle('delete-business-logo', async () => {
++        try {
++            const logoDir = path.join(__dirname, 'assets', 'logo');
++            if (fs.existsSync(logoDir)) {
++                const files = fs.readdirSync(logoDir).filter(f => f.startsWith('business_logo'));
++                files.forEach(f => {
++                    try { fs.unlinkSync(path.join(logoDir, f)); } catch(e) {}
++                });
++            }
++            return true;
++        } catch (err) {
++            console.error("Logo silme hatas─▒:", err);
++            return false;
++        }
++    });
++
++    ipcMain.handle('get-business-logo', async () => {
++        try {
++            const logoDir = path.join(__dirname, 'assets', 'logo');
++            if (!fs.existsSync(logoDir)) return null;
++            const files = fs.readdirSync(logoDir).filter(f => f.startsWith('business_logo'));
++            if (files.length === 0) return null;
++            const logoPath = path.join(logoDir, files[0]);
++            const imageData = fs.readFileSync(logoPath);
++            const ext = path.extname(files[0]).toLowerCase();
++            const mimeType = ext === '.png' ? 'image/png' : 'image/jpeg';
++            return `data:${mimeType};base64,${imageData.toString('base64')}`;
++        } catch (err) {
++            console.error("Logo okuma hatas─▒:", err);
++            return null;
++        }
++    });
++
++
+     app.on('activate', () => {
+         if (BrowserWindow.getAllWindows().length === 0) createWindow();
+     });
+diff --git a/package-lock.json b/package-lock.json
+index 94efe72..cf1bf6e 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,15 +1,16 @@
+ {
+   "name": "marketbarkodsatis",
+-  "version": "1.0.0",
++  "version": "2.7.8",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "marketbarkodsatis",
+-      "version": "1.0.0",
++      "version": "2.7.8",
+       "license": "ISC",
+       "dependencies": {
+         "cors": "^2.8.6",
++        "electron-updater": "^6.2.1",
+         "express": "^5.2.1",
+         "internal-ip": "^6.2.0",
+         "socket.io": "^4.8.3",
+@@ -984,7 +985,6 @@
+       "version": "2.0.1",
+       "resolved": "https://registry.npmjs.org/argparse/-/argparse-2.0.1.tgz",
+       "integrity": "sha512-8+9WqebbFzpX9OR+Wa6O29asIogeRMzcGtAINdpMHHyAg10f05aSFVBbcEqGf/PXw1EjAZ+q2/bEBg3DvurK3Q==",
+-      "dev": true,
+       "license": "Python-2.0"
+     },
+     "node_modules/assert-plus": {
+@@ -2242,6 +2242,82 @@
+         "node": ">= 10.0.0"
+       }
+     },
++    "node_modules/electron-updater": {
++      "version": "6.8.9",
++      "resolved": "https://registry.npmjs.org/electron-updater/-/electron-updater-6.8.9.tgz",
++      "integrity": "sha512-ZhVxM9iGONUpZGI1FxdMRgJjUFXi7AYGVa5PwKlO1tV1/4zDxQmfKpXOHVztKrd6L9rLcFjERvi1Mf2vxyTkig==",
++      "license": "MIT",
++      "dependencies": {
++        "builder-util-runtime": "9.7.0",
++        "fs-extra": "^10.1.0",
++        "js-yaml": "^4.1.0",
++        "lazy-val": "^1.0.5",
++        "lodash.escaperegexp": "^4.1.2",
++        "lodash.isequal": "^4.5.0",
++        "semver": "~7.7.3",
++        "tiny-typed-emitter": "^2.1.0"
++      }
++    },
++    "node_modules/electron-updater/node_modules/builder-util-runtime": {
++      "version": "9.7.0",
++      "resolved": "https://registry.npmjs.org/builder-util-runtime/-/builder-util-runtime-9.7.0.tgz",
++      "integrity": "sha512-g/kR520giAFYkSXTzcmF3kqQq7wi8F6N6SzeDgZrqTBN+VHdmgWOyTdD1yD7AATDId/yXLvuP34CxW46/BwCdw==",
++      "license": "MIT",
++      "dependencies": {
++        "debug": "^4.3.4",
++        "sax": "^1.2.4"
++      },
++      "engines": {
++        "node": ">=12.0.0"
++      }
++    },
++    "node_modules/electron-updater/node_modules/fs-extra": {
++      "version": "10.1.0",
++      "resolved": "https://registry.npmjs.org/fs-extra/-/fs-extra-10.1.0.tgz",
++      "integrity": "sha512-oRXApq54ETRj4eMiFzGnHWGy+zo5raudjuxN0b8H7s/RU2oW0Wvsx9O0ACRN/kRq9E8Vu/ReskGB5o3ji+FzHQ==",
++      "license": "MIT",
++      "dependencies": {
++        "graceful-fs": "^4.2.0",
++        "jsonfile": "^6.0.1",
++        "universalify": "^2.0.0"
++      },
++      "engines": {
++        "node": ">=12"
++      }
++    },
++    "node_modules/electron-updater/node_modules/jsonfile": {
++      "version": "6.2.1",
++      "resolved": "https://registry.npmjs.org/jsonfile/-/jsonfile-6.2.1.tgz",
++      "integrity": "sha512-zwOTdL3rFQ/lRdBnntKVOX6k5cKJwEc1HdilT71BWEu7J41gXIB2MRp+vxduPSwZJPWBxEzv4yH1wYLJGUHX4Q==",
++      "license": "MIT",
++      "dependencies": {
++        "universalify": "^2.0.0"
++      },
++      "optionalDependencies": {
++        "graceful-fs": "^4.1.6"
++      }
++    },
++    "node_modules/electron-updater/node_modules/semver": {
++      "version": "7.7.4",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-7.7.4.tgz",
++      "integrity": "sha512-vFKC2IEtQnVhpT78h1Yp8wzwrf8CM+MzKMHGJZfBtzhZNycRFnXsHk6E5TxIkkMsgNS7mdX3AGB7x2QM2di4lA==",
++      "license": "ISC",
++      "bin": {
++        "semver": "bin/semver.js"
++      },
++      "engines": {
++        "node": ">=10"
++      }
++    },
++    "node_modules/electron-updater/node_modules/universalify": {
++      "version": "2.0.1",
++      "resolved": "https://registry.npmjs.org/universalify/-/universalify-2.0.1.tgz",
++      "integrity": "sha512-gptHNQghINnc/vTGIk0SOFGFNXw7JVrlRUtConJRlvaw6DuX0wO5Jeko9sWrMBhh+PsYAZ7oXAiOnf/UKogyiw==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 10.0.0"
++      }
++    },
+     "node_modules/emoji-regex": {
+       "version": "8.0.0",
+       "resolved": "https://registry.npmjs.org/emoji-regex/-/emoji-regex-8.0.0.tgz",
+@@ -2954,7 +3030,6 @@
+       "version": "4.2.11",
+       "resolved": "https://registry.npmjs.org/graceful-fs/-/graceful-fs-4.2.11.tgz",
+       "integrity": "sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==",
+-      "dev": true,
+       "license": "ISC"
+     },
+     "node_modules/has-flag": {
+@@ -3337,7 +3412,6 @@
+       "version": "4.1.1",
+       "resolved": "https://registry.npmjs.org/js-yaml/-/js-yaml-4.1.1.tgz",
+       "integrity": "sha512-qQKT4zQxXl8lLwBtHMWwaTcGfFOZviOJet3Oy/xmGk2gZH677CJM9EvtfdSkgWcATZhj/55JZ0rmy3myCT5lsA==",
+-      "dev": true,
+       "license": "MIT",
+       "dependencies": {
+         "argparse": "^2.0.1"
+@@ -3405,7 +3479,6 @@
+       "version": "1.0.5",
+       "resolved": "https://registry.npmjs.org/lazy-val/-/lazy-val-1.0.5.tgz",
+       "integrity": "sha512-0/BnGCCfyUMkBpeDgWihanIAF9JmZhHBgUhEqzvf+adhNGLoP6TaiI5oF8oyb3I45P+PcnrqihSf01M0l0G5+Q==",
+-      "dev": true,
+       "license": "MIT"
+     },
+     "node_modules/lazystream": {
+@@ -3481,6 +3554,12 @@
+       "license": "MIT",
+       "peer": true
+     },
++    "node_modules/lodash.escaperegexp": {
++      "version": "4.1.2",
++      "resolved": "https://registry.npmjs.org/lodash.escaperegexp/-/lodash.escaperegexp-4.1.2.tgz",
++      "integrity": "sha512-TM9YBvyC84ZxE3rgfefxUWiQKLilstD6k7PTGt6wfbtXF8ixIJLOL3VYyV/z+ZiPLsVxAsKAFVwWlWeb2Y8Yyw==",
++      "license": "MIT"
++    },
+     "node_modules/lodash.flatten": {
+       "version": "4.4.0",
+       "resolved": "https://registry.npmjs.org/lodash.flatten/-/lodash.flatten-4.4.0.tgz",
+@@ -3489,6 +3568,13 @@
+       "license": "MIT",
+       "peer": true
+     },
++    "node_modules/lodash.isequal": {
++      "version": "4.5.0",
++      "resolved": "https://registry.npmjs.org/lodash.isequal/-/lodash.isequal-4.5.0.tgz",
++      "integrity": "sha512-pDo3lu8Jhfjqls6GkMgpahsF9kCyayhgykjyLMNFTKWrpVdAQtYyB4muAMWozBB4ig/dtWAmsMxLEI8wuz+DYQ==",
++      "deprecated": "This package is deprecated. Use require('node:util').isDeepStrictEqual instead.",
++      "license": "MIT"
++    },
+     "node_modules/lodash.isplainobject": {
+       "version": "4.0.6",
+       "resolved": "https://registry.npmjs.org/lodash.isplainobject/-/lodash.isplainobject-4.0.6.tgz",
+@@ -4271,7 +4357,6 @@
+       "version": "1.6.0",
+       "resolved": "https://registry.npmjs.org/sax/-/sax-1.6.0.tgz",
+       "integrity": "sha512-6R3J5M4AcbtLUdZmRv2SygeVaM7IhrLXu9BmnOGmmACak8fiUtOsYNWUS4uK7upbmHIBbLBeFeI//477BKLBzA==",
+-      "dev": true,
+       "license": "BlueOak-1.0.0",
+       "engines": {
+         "node": ">=11.0.0"
+@@ -4861,6 +4946,12 @@
+         "node": ">= 10.0.0"
+       }
+     },
++    "node_modules/tiny-typed-emitter": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/tiny-typed-emitter/-/tiny-typed-emitter-2.1.0.tgz",
++      "integrity": "sha512-qVtvMxeXbVej0cQWKqVSSAHmKZEHAvxdF8HEUBFWts8h+xEo5m/lEiPakuyZ3BnCBjOD8i24kzNOiOLLgsSxhA==",
++      "license": "MIT"
++    },
+     "node_modules/tmp": {
+       "version": "0.2.5",
+       "resolved": "https://registry.npmjs.org/tmp/-/tmp-0.2.5.tgz",
+diff --git a/package.json b/package.json
+index 51249fa..87cfade 100644
+--- a/package.json
++++ b/package.json
+@@ -1,13 +1,14 @@
+ {
+   "name": "marketbarkodsatis",
+-  "version": "2.7.5",
++  "version": "2.7.8",
+   "description": "Profesyonel Market Barkod Sat─▒┼ş ve Stok Y├Ânetim Yaz─▒l─▒m─▒",
+   "main": "main.js",
+   "scripts": {
+     "start": "electron .",
+     "build": "electron-builder --windows",
+-    "set-branch": "node \"C:\\Users\\Yusuf\\.gemini\\antigravity-ide\\brain\\05aa0d3e-c6a8-4b4b-8919-57acbc745bbc\\scratch\\set_default_branch.js\"",
+-    "check-branch": "node check_default_branch.js"
++    "check-branch": "node check_default_branch.js",
++    "test-startup": "node test_startup.js",
++    "upload-assets": "node upload_current_release.js"
+   },
+   "keywords": [],
+   "author": "De-Ja Yaz─▒l─▒m Sistemleri",
+@@ -21,8 +22,18 @@
+       "output": "dist"
+     },
+     "win": {
+-      "target": "nsis",
+-      "publisherName": "De-Ja Yaz─▒l─▒m Sistemleri"
++      "target": [
++        {
++          "target": "nsis",
++          "arch": [
++            "x64",
++            "ia32"
++          ]
++        }
++      ],
++      "publisherName": "De-Ja Yaz─▒l─▒m Sistemleri",
++      "artifactName": "marketbarkodsatis-setup-${version}-${arch}.${ext}",
++      "verifyUpdateCodeSignature": false
+     },
+     "nsis": {
+       "oneClick": false,
+@@ -46,8 +57,8 @@
+   "dependencies": {
+     "cors": "^2.8.6",
+     "express": "^5.2.1",
+-    "internal-ip": "^6.2.0",
+     "socket.io": "^4.8.3",
+-    "xlsx": "^0.18.5"
++    "xlsx": "^0.18.5",
++    "electron-updater": "^6.2.1"
+   }
+ }
+diff --git a/renderer.js b/renderer.js
+index 7220e2f..b579669 100644
+--- a/renderer.js
++++ b/renderer.js
+@@ -16,6 +16,11 @@ window.onerror = (msg, url, line) => {
+     return false;
+ };
+ 
++window.addEventListener('unhandledrejection', (event) => {
++    console.error('Unhandled rejection:', event.reason);
++    alert(`Bir hata olu┼ştu (Promise): ${event.reason}`);
++});
++
+ // 2. MODULE IMPORTS
+ let utils, notifs, cartManager, invManager, uiManager, actions;
+ try {
+@@ -52,11 +57,139 @@ let activeCashierName = '';
+ let dbInvoices = [];
+ let currentInvoiceFilters = { query: '' };
+ let invoiceItems = [];
++let editingInvoiceId = null;
+ 
+ // ---------------------------------------------------------
+ // 4. EXPOSED FUNCTIONS (Attach to window for HTML access)
+ // ---------------------------------------------------------
+ 
++window.drawSalesChart = (labels, values, counts) => {
++    const holder = document.getElementById('report-chart-svg-holder');
++    if (!holder) return;
++
++    if (labels.length === 0) {
++        holder.innerHTML = '<div style="display:flex; align-items:center; justify-content:center; height:100%; color:var(--text-muted); font-size:12px;">Se├ğilen kriterlerde grafik verisi bulunamad─▒.</div>';
++        return;
++    }
++
++    const width = holder.clientWidth || 600;
++    const height = 180;
++    const paddingLeft = 55;
++    const paddingRight = 20;
++    const paddingTop = 20;
++    const paddingBottom = 30;
++
++    const chartWidth = width - paddingLeft - paddingRight;
++    const chartHeight = height - paddingTop - paddingBottom;
++
++    const maxValue = Math.max(...values, 100);
++
++    // Y axis grid lines
++    const yGridLines = [];
++    for (let i = 0; i <= 4; i++) {
++        const val = (maxValue / 4) * i;
++        const y = height - paddingBottom - (chartHeight / 4) * i;
++        yGridLines.push({ val, y });
++    }
++
++    const barCount = labels.length;
++    const spacing = chartWidth / barCount;
++    const barWidth = Math.max(spacing * 0.6, 8);
++
++    let barsHtml = '';
++    let xLabelsHtml = '';
++    let gridLinesHtml = '';
++
++    yGridLines.forEach(line => {
++        gridLinesHtml += `
++            <line x1="${paddingLeft}" y1="${line.y}" x2="${width - paddingRight}" y2="${line.y}" class="chart-grid-line" />
++            <text x="${paddingLeft - 8}" y="${line.y + 4}" class="chart-axis-text" text-anchor="end">${line.val.toFixed(0)} Ôé║</text>
++        `;
++    });
++
++    labels.forEach((label, idx) => {
++        const val = values[idx];
++        const count = counts[idx];
++        const barHeight = (val / maxValue) * chartHeight;
++        const x = paddingLeft + (spacing * idx) + (spacing - barWidth) / 2;
++        const y = height - paddingBottom - barHeight;
++
++        barsHtml += `
++            <g class="chart-bar-group" data-label="${label}" data-value="${val.toFixed(2)}" data-count="${count}">
++                <rect x="${x}" y="${y}" width="${barWidth}" height="${barHeight}" rx="4" ry="4" class="chart-bar-rect" />
++                <text x="${x + barWidth / 2}" y="${y - 6}" class="chart-bar-value">${val.toFixed(0)}</text>
++            </g>
++        `;
++
++        // Only show every Nth label if barCount is large, to prevent overlap
++        const skipRatio = Math.ceil(barCount / 12);
++        if (idx % skipRatio === 0) {
++            xLabelsHtml += `
++                <text x="${x + barWidth / 2}" y="${height - paddingBottom + 16}" class="chart-axis-text" text-anchor="middle">${label}</text>
++            `;
++        }
++    });
++
++    holder.innerHTML = `
++        <svg width="100%" height="100%" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" style="overflow: visible;">
++            <defs>
++                <linearGradient id="barGradient" x1="0" y1="0" x2="0" y2="1">
++                    <stop offset="0%" stop-color="var(--primary-color)" />
++                    <stop offset="100%" stop-color="rgba(16, 185, 129, 0.2)" />
++                </linearGradient>
++            </defs>
++            <g>
++                ${gridLinesHtml}
++            </g>
++            <g>
++                ${barsHtml}
++            </g>
++            <g>
++                ${xLabelsHtml}
++            </g>
++        </svg>
++        <div id="chart-tooltip-el" class="chart-tooltip"></div>
++    `;
++
++    const groups = holder.querySelectorAll('.chart-bar-group');
++    const tooltipEl = holder.querySelector('#chart-tooltip-el');
++    
++    groups.forEach(g => {
++        g.onmouseenter = (e) => {
++            const rect = e.target.querySelector('rect');
++            const rectBox = rect.getBoundingClientRect();
++            const holderBox = holder.getBoundingClientRect();
++
++            const lbl = g.getAttribute('data-label');
++            const val = g.getAttribute('data-value');
++            const count = g.getAttribute('data-count');
++
++            tooltipEl.innerHTML = `
++                <div style="font-weight:700; color:var(--primary-color); margin-bottom:2px;">${lbl}</div>
++                <div>Ciro: <span style="font-weight:700; color:white;">${val} Ôé║</span></div>
++                <div>Fi┼ş Adedi: <span style="font-weight:700; color:white;">${count}</span></div>
++            `;
++
++            tooltipEl.style.display = 'block';
++            
++            const tooltipWidth = tooltipEl.offsetWidth;
++            const tooltipHeight = tooltipEl.offsetHeight;
++            
++            const left = rectBox.left - holderBox.left + (rectBox.width / 2) - (tooltipWidth / 2);
++            const top = rectBox.top - holderBox.top - tooltipHeight - 8;
++
++            tooltipEl.style.left = `${left}px`;
++            tooltipEl.style.top = `${top}px`;
++            tooltipEl.style.opacity = '1';
++        };
++
++        g.onmouseleave = () => {
++            tooltipEl.style.opacity = '0';
++            tooltipEl.style.display = 'none';
++        };
++    });
++};
++
+ window.renderReports = async () => {
+     try {
+         const sales = await ipcRenderer.invoke('get-sales') || [];
+@@ -155,6 +288,64 @@ window.renderReports = async () => {
+             reportDateEl.textContent = `${startDate.toLocaleDateString('tr-TR', dateOpts)} - ${now.toLocaleDateString('tr-TR', dateOpts)}`;
+         }
+ 
++        // Generate Chart Data
++        const grouped = {};
++        if (filterVal === 'today' || filterVal === 'yesterday') {
++            // Group by hour (08:00 - 22:00)
++            for (let h = 8; h <= 22; h++) {
++                grouped[String(h).padStart(2, '0') + ':00'] = { total: 0, count: 0 };
++            }
++        } else if (filterVal === '3days') {
++            // Group by last 3 days
++            for (let i = 2; i >= 0; i--) {
++                const d = new Date();
++                d.setDate(d.getDate() - i);
++                const dateStr = d.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' });
++                grouped[dateStr] = { total: 0, count: 0 };
++            }
++        } else if (filterVal === '7days') {
++            // Group by last 7 days
++            for (let i = 6; i >= 0; i--) {
++                const d = new Date();
++                d.setDate(d.getDate() - i);
++                const dateStr = d.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' });
++                grouped[dateStr] = { total: 0, count: 0 };
++            }
++        }
++
++        filteredSales.forEach(sale => {
++            const d = new Date(sale.timestamp);
++            let key;
++            if (filterVal === 'today' || filterVal === 'yesterday') {
++                key = String(d.getHours()).padStart(2, '0') + ':00';
++            } else {
++                key = d.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit' });
++            }
++            if (grouped[key] !== undefined) {
++                grouped[key].total += (sale.total_amount || 0);
++                grouped[key].count += 1;
++            } else if (filterVal === 'today' || filterVal === 'yesterday') {
++                // If a sale happens outside 08:00 - 22:00, add it dynamically
++                grouped[key] = { total: sale.total_amount || 0, count: 1 };
++            }
++        });
++
++        let sortedKeys = Object.keys(grouped);
++        if (filterVal === 'today' || filterVal === 'yesterday') {
++            sortedKeys.sort((a, b) => parseInt(a) - parseInt(b));
++        }
++
++        const labels = sortedKeys;
++        const values = sortedKeys.map(k => grouped[k].total);
++        const counts = sortedKeys.map(k => grouped[k].count);
++
++        window.drawSalesChart(labels, values, counts);
++
++        const chartTotalInfo = document.getElementById('chart-total-info');
++        if (chartTotalInfo) {
++            chartTotalInfo.textContent = `Toplam Ciro: ${totalSalesSum.toFixed(2)} Ôé║`;
++        }
++
+         // Render Table List
+         const list = document.getElementById('report-sales-list');
+         if (list) {
+@@ -293,18 +484,21 @@ window.setCartItemQtyLive = (idx, val) => {
+     if (subtotalEl) subtotalEl.textContent = `${totals.subtotal.toFixed(2)} Ôé║`;
+     if (taxEl) taxEl.textContent = `${totals.tax.toFixed(2)} Ôé║`;
+     if (totalEl) totalEl.textContent = `${totals.total.toFixed(2)} Ôé║`;
+-    
+-    let labelText = `KDV (%${currentKdvRate})`;
+-    if (cart.length > 0) {
+-        const distinctKdvRates = [...new Set(cart.map(item => item.kdv !== undefined ? item.kdv : currentKdvRate))].sort((a, b) => a - b);
+-        if (distinctKdvRates.length === 1) {
+-            labelText = `KDV (%${distinctKdvRates[0]})`;
++    if (taxLabelEl) taxLabelEl.textContent = `KDV Toplam─▒`;
++
++    // ─░ndirim sat─▒r─▒n─▒ g├╝ncelle
++    const discountRow = document.getElementById('discount-row');
++    const discountAmountDisplay = document.getElementById('discount-amount-display');
++    if (discountRow && discountAmountDisplay) {
++        if (totals.discountAmount > 0) {
++            discountRow.style.display = 'flex';
++            discountAmountDisplay.textContent = `-${totals.discountAmount.toFixed(2)} Ôé║`;
+         } else {
+-            labelText = `KDV (├çoklu: %${distinctKdvRates.join(', %')})`;
++            discountRow.style.display = 'none';
+         }
+     }
+-    if (taxLabelEl) taxLabelEl.textContent = labelText;
+ };
++
+ window.editProduct = (bc) => openProductModal(bc);
+ window.deleteProduct = async (bc) => { 
+     if (!isActiveCashierAdmin()) {
+@@ -326,6 +520,330 @@ window.printReceipt = () => {
+     }
+ };
+ 
++window.printEndOfDayReport = async () => {
++    try {
++        const sales = await ipcRenderer.invoke('get-sales') || [];
++        const filterVal = document.getElementById('report-period-filter')?.value || '7days';
++        const cashierFilterVal = document.getElementById('report-cashier-filter')?.value || 'all';
++        
++        // Date range filtering
++        const now = new Date();
++        let startDate = new Date();
++        if (filterVal === 'today') {
++            startDate.setHours(0, 0, 0, 0);
++        } else if (filterVal === 'yesterday') {
++            startDate.setDate(startDate.getDate() - 1);
++            startDate.setHours(0, 0, 0, 0);
++            now.setDate(now.getDate() - 1);
++            now.setHours(23, 59, 59, 999);
++        } else if (filterVal === '3days') {
++            startDate.setDate(startDate.getDate() - 3);
++            startDate.setHours(0, 0, 0, 0);
++        } else if (filterVal === '7days') {
++            startDate.setDate(startDate.getDate() - 7);
++            startDate.setHours(0, 0, 0, 0);
++        }
++
++        let filteredSales = sales.filter(x => {
++            if (!x.timestamp) return false;
++            const d = new Date(x.timestamp);
++            return d >= startDate && d <= now;
++        });
++
++        // Cashier filtering
++        if (cashierFilterVal === 'no_cashier') {
++            filteredSales = filteredSales.filter(x => !x.cashier);
++        } else if (cashierFilterVal !== 'all') {
++            filteredSales = filteredSales.filter(x => x.cashier === cashierFilterVal);
++        }
++
++        if (filteredSales.length === 0) {
++            utils.showToast("Bu d├Âneme ait yazd─▒r─▒lacak sat─▒┼ş kayd─▒ bulunamad─▒.", "warning");
++            return;
++        }
++
++        // Aggregate statistics
++        let totalSalesCount = 0;
++        let totalRefundsCount = 0;
++        
++        let grossSales = 0;
++        let totalRefunds = 0;
++
++        let cashSales = 0;
++        let posSales = 0;
++        let mixedSales = 0;
++        let mixedCashPart = 0;
++        let mixedPosPart = 0;
++        let veresiyeSales = 0;
++
++        let cashRefunds = 0;
++        let posRefunds = 0;
++
++        let totalItemsCount = 0;
++
++        filteredSales.forEach(sale => {
++            const isRefund = sale.paymentMethod && sale.paymentMethod.includes("(─░ADE)");
++            const amount = sale.total_amount || 0;
++            const method = sale.paymentMethod || 'Nakit';
++
++            // Items count
++            const items = sale.items || [];
++            const saleItemsQty = items.reduce((sum, i) => sum + (parseFloat(i.quantity) || 0), 0);
++            totalItemsCount += saleItemsQty;
++
++            if (isRefund) {
++                totalRefundsCount++;
++                totalRefunds += amount;
++                if (method.includes('Nakit')) {
++                    cashRefunds += amount;
++                } else if (method.includes('POS')) {
++                    posRefunds += amount;
++                } else {
++                    cashRefunds += amount;
++                }
++            } else {
++                totalSalesCount++;
++                grossSales += amount;
++                
++                if (method.startsWith('Nakit+POS')) {
++                    mixedSales += amount;
++                    const cashMatch = method.match(/Nakit:\s*([\d.]+)/);
++                    const posMatch = method.match(/POS:\s*([\d.]+)/);
++                    const cashPart = cashMatch ? parseFloat(cashMatch[1]) : 0;
++                    const posPart = posMatch ? parseFloat(posMatch[1]) : 0;
++                    mixedCashPart += cashPart;
++                    mixedPosPart += posPart;
++                } else if (method.startsWith('POS')) {
++                    posSales += amount;
++                } else if (method.startsWith('Veresiye')) {
++                    veresiyeSales += amount;
++                } else {
++                    cashSales += amount;
++                }
++            }
++        });
++
++        const netSales = grossSales - totalRefunds;
++        const totalCashInflow = cashSales + mixedCashPart;
++        const totalPosInflow = posSales + mixedPosPart;
++        
++        const netCash = totalCashInflow - cashRefunds;
++        const netPos = totalPosInflow - posRefunds;
++
++        const businessName = localStorage.getItem('businessName') || 'MARKET';
++        const businessAddress = localStorage.getItem('businessAddress') || '';
++        const printedBy = activeCashierName || localStorage.getItem('userName') || 'Kasiyer';
++
++        // Generate the receipt HTML
++        let html = `
++        <!DOCTYPE html>
++        <html lang="tr" style="color-scheme: light !important; background: #ffffff !important; color: #000000 !important;">
++        <head>
++            <meta charset="utf-8">
++            <style>
++                * {
++                    color: #000000 !important;
++                    background-color: transparent !important;
++                    box-sizing: border-box;
++                    -webkit-font-smoothing: none !important;
++                    font-smoothing: none !important;
++                    text-rendering: optimizeSpeed !important;
++                }
++                html, body {
++                    background: #ffffff !important;
++                    color: #000000 !important;
++                    margin: 0;
++                    padding: 2px 4px;
++                    width: 250px !important;
++                    max-width: 250px !important;
++                    font-family: Arial, Helvetica, sans-serif;
++                    font-size: 11px;
++                    font-weight: bold !important;
++                    line-height: 1.4;
++                }
++                @page {
++                    size: auto;
++                    margin: 0;
++                }
++                .text-center {
++                    text-align: center;
++                }
++                .text-right {
++                    text-align: right;
++                }
++                .bold {
++                    font-weight: bold !important;
++                }
++                .title {
++                    font-size: 13px;
++                    font-weight: bold !important;
++                    margin-bottom: 2px;
++                    text-transform: uppercase;
++                }
++                .divider {
++                    border-top: 2px dashed #000000;
++                    margin: 8px 0;
++                }
++                .section-title {
++                    font-size: 11px;
++                    text-align: center;
++                    margin: 8px 0 4px 0;
++                    border-bottom: 1px dashed #000000;
++                    padding-bottom: 2px;
++                }
++                .info-table {
++                    width: 100%;
++                    border-collapse: collapse;
++                }
++                .info-table td {
++                    font-size: 10px;
++                    padding: 3px 0;
++                    font-weight: bold !important;
++                }
++                .footer {
++                    font-size: 10px;
++                    margin-top: 15px;
++                    text-align: center;
++                    font-weight: bold !important;
++                }
++            </style>
++        </head>
++        <body>
++            <div class="text-center">
++                <div class="title">${businessName}</div>
++                ${businessAddress ? `<div style="font-size: 8px; margin-top: 1px; margin-bottom: 3px; word-break: break-word; line-height: 1.2;">${businessAddress}</div>` : ''}
++                <div style="font-size: 12px; text-transform: uppercase; margin-bottom: 2px;">G├£N SONU RAPORU</div>
++            </div>
++            
++            <div class="divider"></div>
++            
++            <table class="info-table">
++                <tr>
++                    <td class="bold">Rapor Tarihi:</td>
++                    <td class="text-right">${new Date().toLocaleString('tr-TR')}</td>
++                </tr>
++                <tr>
++                    <td class="bold">D├Ânem:</td>
++                    <td class="text-right" style="text-transform: capitalize;">${filterVal === 'today' ? 'Bug├╝n' : filterVal === 'yesterday' ? 'D├╝n' : filterVal === '3days' ? 'Son 3 G├╝n' : 'Son 7 G├╝n'}</td>
++                </tr>
++                <tr>
++                    <td class="bold">Kasiyer Filtresi:</td>
++                    <td class="text-right">${cashierFilterVal === 'all' ? 'T├╝m├╝' : cashierFilterVal === 'no_cashier' ? 'Kasiyersiz' : cashierFilterVal}</td>
++                </tr>
++                <tr>
++                    <td class="bold">Raporu Alan:</td>
++                    <td class="text-right">${printedBy}</td>
++                </tr>
++            </table>
++            
++            <div class="section-title">SATI┼Ş DETAYLARI</div>
++            <table class="info-table">
++                <tr>
++                    <td>Nakit Sat─▒┼ş (Direkt):</td>
++                    <td class="text-right">${cashSales.toFixed(2)} Ôé║</td>
++                </tr>
++                <tr>
++                    <td>POS Sat─▒┼ş (Direkt):</td>
++                    <td class="text-right">${posSales.toFixed(2)} Ôé║</td>
++                </tr>
++                ${mixedSales > 0 ? `
++                <tr>
++                    <td>Nakit+POS (B├Âl├╝nm├╝┼ş):</td>
++                    <td class="text-right">${mixedSales.toFixed(2)} Ôé║</td>
++                </tr>
++                <tr style="font-size: 9px; opacity: 0.85;">
++                    <td style="padding-left: 10px;">ÔÇó Nakit K─▒sm─▒:</td>
++                    <td class="text-right">${mixedCashPart.toFixed(2)} Ôé║</td>
++                </tr>
++                <tr style="font-size: 9px; opacity: 0.85;">
++                    <td style="padding-left: 10px;">ÔÇó POS K─▒sm─▒:</td>
++                    <td class="text-right">${mixedPosPart.toFixed(2)} Ôé║</td>
++                </tr>
++                ` : ''}
++                <tr>
++                    <td>Veresiye Sat─▒┼ş:</td>
++                    <td class="text-right">${veresiyeSales.toFixed(2)} Ôé║</td>
++                </tr>
++                <tr style="border-top: 1px dashed #000000; font-size: 11px;">
++                    <td class="bold">BR├£T C─░RO:</td>
++                    <td class="text-right bold">${grossSales.toFixed(2)} Ôé║</td>
++                </tr>
++            </table>
++
++            <div class="section-title">─░ADE DETAYLARI</div>
++            <table class="info-table">
++                <tr>
++                    <td>Nakit ─░ade:</td>
++                    <td class="text-right">${cashRefunds.toFixed(2)} Ôé║</td>
++                </tr>
++                <tr>
++                    <td>POS ─░ade:</td>
++                    <td class="text-right">${posRefunds.toFixed(2)} Ôé║</td>
++                </tr>
++                <tr style="border-top: 1px dashed #000000; font-size: 11px;">
++                    <td class="bold">TOPLAM ─░ADE:</td>
++                    <td class="text-right bold">${totalRefunds.toFixed(2)} Ôé║</td>
++                </tr>
++            </table>
++
++            <div class="section-title">NET HESAPLAR</div>
++            <table class="info-table">
++                <tr>
++                    <td class="bold">Net Nakit Giri┼şi:</td>
++                    <td class="text-right bold">${netCash.toFixed(2)} Ôé║</td>
++                </tr>
++                <tr>
++                    <td class="bold">Net POS Giri┼şi:</td>
++                    <td class="text-right bold">${netPos.toFixed(2)} Ôé║</td>
++                </tr>
++                <tr>
++                    <td class="bold">Net Veresiye:</td>
++                    <td class="text-right bold">${veresiyeSales.toFixed(2)} Ôé║</td>
++                </tr>
++                <tr style="border-top: 2px dashed #000000; font-size: 12px;">
++                    <td class="bold">NET C─░RO:</td>
++                    <td class="text-right bold">${netSales.toFixed(2)} Ôé║</td>
++                </tr>
++            </table>
++
++            <div class="section-title">─░┼ŞLEM ─░STAT─░ST─░KLER─░</div>
++            <table class="info-table">
++                <tr>
++                    <td>Sat─▒┼ş Fi┼şi Adedi:</td>
++                    <td class="text-right">${totalSalesCount}</td>
++                </tr>
++                <tr>
++                    <td>─░ade Fi┼şi Adedi:</td>
++                    <td class="text-right">${totalRefundsCount}</td>
++                </tr>
++                <tr>
++                    <td>Toplam Fi┼ş Adedi:</td>
++                    <td class="text-right">${(totalSalesCount + totalRefundsCount)}</td>
++                </tr>
++                <tr>
++                    <td>Sat─▒lan ├£r├╝n Miktar─▒:</td>
++                    <td class="text-right">${totalItemsCount.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}</td>
++                </tr>
++            </table>
++            
++            <div class="divider"></div>
++            
++            <div class="footer">
++                <div>DE-JA MARKET POS S─░STEM─░</div>
++                <div style="margin-top: 2px;">Rapor Ba┼şar─▒yla Tamamland─▒.</div>
++            </div>
++        </body>
++        </html>
++        `;
++
++        utils.showToast("G├╝n sonu raporu yazd─▒r─▒l─▒yor...");
++        await ipcRenderer.invoke('print-label-sheet', { html, silent: true });
++    } catch (err) {
++        console.error("End of day print error:", err);
++        utils.showToast("Rapor yazd─▒r─▒l─▒rken bir hata olu┼ştu.", "error");
++    }
++};
++
+ window.printThermalReceipt = async (sale) => {
+     try {
+         const businessName = localStorage.getItem('businessName') || 'MARKET';
+@@ -333,6 +851,18 @@ window.printThermalReceipt = async (sale) => {
+         const cashierName = sale.cashier || localStorage.getItem('userName') || 'Kasiyer';
+         const paymentMethod = sale.paymentMethod || 'Nakit';
+         
++        // Read Print preferences
++        const printPrinter = localStorage.getItem('printPrinter') || '';
++        const printSize = localStorage.getItem('printSize') || '80mm';
++        const printShowLogo = localStorage.getItem('printShowLogo') !== 'false';
++        const printShowTitle = localStorage.getItem('printShowTitle') !== 'false';
++        const printShowAddress = localStorage.getItem('printShowAddress') !== 'false';
++        const printShowDatetime = localStorage.getItem('printShowDatetime') !== 'false';
++        const printShowCashier = localStorage.getItem('printShowCashier') !== 'false';
++        const printShowKdv = localStorage.getItem('printShowKdv') !== 'false';
++        const printShowBarcode = localStorage.getItem('printShowBarcode') !== 'false';
++        const printFooter = localStorage.getItem('printFooter') || '─░yi g├╝nler dileriz. Yine bekleriz...';
++
+         // Ensure values are formatted safely and fallback correctly
+         const totalAmount = typeof sale.total_amount === 'number' ? sale.total_amount : parseFloat(sale.total_amount || 0);
+         const saleId = sale.id ? sale.id.toString() : '';
+@@ -376,6 +906,13 @@ window.printThermalReceipt = async (sale) => {
+             subtotal += itemBase;
+             kdvTotal += itemKdv;
+         });
++
++        // Logo base64 y├╝kle (termal bask─▒ i├ğin)
++        let logoBase64 = null;
++        try { logoBase64 = await ipcRenderer.invoke('get-business-logo'); } catch(e) {}
++
++        const path = require('path');
++        const localJsBarcodePath = 'file://' + path.join(__dirname, 'assets', 'js', 'JsBarcode.all.min.js').replace(/\\/g, '/');
+         
+         // Generate beautiful 100% responsive high-contrast thermal receipt HTML
+         let html = `
+@@ -397,10 +934,10 @@ window.printThermalReceipt = async (sale) => {
+                     color: #000000 !important;
+                     margin: 0;
+                     padding: 2px 4px;
+-                    width: 250px !important;
+-                    max-width: 250px !important;
++                    width: ${printSize === '58mm' ? '210px' : (printSize === 'A4' ? '100%' : '290px')} !important;
++                    max-width: ${printSize === '58mm' ? '210px' : (printSize === 'A4' ? '100%' : '290px')} !important;
+                     font-family: Arial, Helvetica, sans-serif;
+-                    font-size: 11px;
++                    font-size: ${printSize === 'A4' ? '14px' : '11px'};
+                     font-weight: bold !important; /* Force bold for high print density */
+                     line-height: 1.4;
+                     box-sizing: border-box;
+@@ -419,7 +956,7 @@ window.printThermalReceipt = async (sale) => {
+                     font-weight: bold !important;
+                 }
+                 .business-title {
+-                    font-size: 13px;
++                    font-size: ${printSize === 'A4' ? '18px' : '13px'};
+                     font-weight: bold !important;
+                     margin-bottom: 2px;
+                     text-transform: uppercase;
+@@ -434,7 +971,7 @@ window.printThermalReceipt = async (sale) => {
+                     border-collapse: collapse;
+                 }
+                 .info-table td {
+-                    font-size: 10px;
++                    font-size: ${printSize === 'A4' ? '12px' : '10px'};
+                     padding: 2px 0;
+                     color: #000000 !important;
+                     font-weight: bold !important;
+@@ -442,7 +979,7 @@ window.printThermalReceipt = async (sale) => {
+                 .items-table th {
+                     border-bottom: 2px dashed #000000;
+                     text-align: left;
+-                    font-size: 9px;
++                    font-size: ${printSize === 'A4' ? '11px' : '9px'};
+                     padding-bottom: 4px;
+                     color: #000000 !important;
+                     font-weight: bold !important;
+@@ -450,12 +987,12 @@ window.printThermalReceipt = async (sale) => {
+                 .items-table td {
+                     padding: 4px 0;
+                     vertical-align: top;
+-                    font-size: 9px;
++                    font-size: ${printSize === 'A4' ? '11px' : '9px'};
+                     color: #000000 !important;
+                     font-weight: bold !important;
+                 }
+                 .total-row {
+-                    font-size: 13px;
++                    font-size: ${printSize === 'A4' ? '15px' : '13px'};
+                     font-weight: bold !important;
+                     margin-top: 10px;
+                     display: flex;
+@@ -465,7 +1002,7 @@ window.printThermalReceipt = async (sale) => {
+                     color: #000000 !important;
+                 }
+                 .footer {
+-                    font-size: 12px;
++                    font-size: ${printSize === 'A4' ? '14px' : '12px'};
+                     margin-top: 20px;
+                     text-align: center;
+                     color: #000000 !important;
+@@ -475,26 +1012,34 @@ window.printThermalReceipt = async (sale) => {
+         </head>
+         <body>
+             <div class="text-center">
+-                <div class="business-title">${businessName}</div>
+-                ${businessAddress ? `<div style="font-size: 9px; color: #000000 !important; font-weight: bold !important; margin-top: 1px; margin-bottom: 3px; word-break: break-word; line-height: 1.2;">${businessAddress}</div>` : ''}
++                ${printShowLogo ? (logoBase64
++                    ? `<div style="margin-bottom: 6px;"><img src="${logoBase64}" alt="Logo" style="max-width: 120px; max-height: 60px; object-fit: contain; filter: grayscale(100%) contrast(150%); display: block; margin: 0 auto;"></div>`
++                    : `<div style="font-size: 28px; margin-bottom: 4px;">&#x1F3EA;</div>`
++                ) : ''}
++                ${printShowTitle ? `<div class="business-title">${businessName}</div>` : ''}
++                ${printShowAddress && businessAddress ? `<div style="font-size: 9px; color: #000000 !important; font-weight: bold !important; margin-top: 1px; margin-bottom: 3px; word-break: break-word; line-height: 1.2;">${businessAddress}</div>` : ''}
+                 <div style="font-size: 11px; text-transform: uppercase; margin-bottom: 4px; color: #000000 !important; font-weight: bold !important;">Fi┼ş / Sat─▒┼ş Belgesi</div>
+             </div>
+             
+             <div class="divider"></div>
+             
+             <table class="info-table">
++                ${printShowDatetime ? `
+                 <tr>
+                     <td class="bold">Tarih:</td>
+                     <td class="text-right">${new Date(sale.timestamp).toLocaleString('tr-TR')}</td>
+                 </tr>
++                ` : ''}
+                 <tr>
+                     <td class="bold">Fi┼ş No:</td>
+                     <td class="text-right">#${saleId.slice(-6)}</td>
+                 </tr>
++                ${printShowCashier ? `
+                 <tr>
+                     <td class="bold">Kasiyer:</td>
+                     <td class="text-right">${cashierName}</td>
+                 </tr>
++                ` : ''}
+                 <tr>
+                     <td class="bold">├ûdeme:</td>
+                     <td class="text-right">${paymentMethod}</td>
+@@ -532,6 +1077,7 @@ window.printThermalReceipt = async (sale) => {
+             </table>
+             
+             <div style="border-top: 2px dashed #000000; padding-top: 6px; margin-top: 8px;">
++                ${printShowKdv ? `
+                 <div style="display: flex; justify-content: space-between; font-size: 10px; font-weight: bold !important; color: #000000 !important; margin-bottom: 2px;">
+                     <span>ARA TOPLAM</span>
+                     <span>${subtotal.toFixed(2)} Ôé║</span>
+@@ -540,6 +1086,13 @@ window.printThermalReceipt = async (sale) => {
+                     <span>KDV TOPLAMI</span>
+                     <span>${kdvTotal.toFixed(2)} Ôé║</span>
+                 </div>
++                ` : ''}
++                ${(sale.discount && sale.discount > 0) ? `
++                <div style="display: flex; justify-content: space-between; font-size: 10px; font-weight: bold !important; color: #000000 !important; margin-bottom: 4px; border-bottom: 1px dashed #000; padding-bottom: 4px;">
++                    <span>─░ND─░R─░M</span>
++                    <span>-${(sale.discount).toFixed(2)} Ôé║</span>
++                </div>
++                ` : ''}
+                 <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: bold !important; border-top: 1px dashed #000000; padding-top: 6px; color: #000000 !important;">
+                     <span>GENEL TOPLAM</span>
+                     <span>${totalAmount.toFixed(2)} Ôé║</span>
+@@ -551,16 +1104,40 @@ window.printThermalReceipt = async (sale) => {
+             <div class="divider"></div>
+             
+             <div class="footer">
+-                <div class="bold">TE┼ŞEKK├£R EDER─░Z</div>
+-                <div style="margin-top: 2px; font-weight: bold !important;">Yine Bekleriz!</div>
++                ${printFooter ? `<div style="white-space: pre-wrap; line-height: 1.3;">${printFooter}</div>` : `<div class="bold">TE┼ŞEKK├£R EDER─░Z</div><div style="margin-top: 2px; font-weight: bold !important;">Yine Bekleriz!</div>`}
+             </div>
++
++            ${printShowBarcode ? `
++            <div style="text-align: center; margin-top: 12px; display: flex; justify-content: center;">
++                <svg id="receipt-barcode-svg"></svg>
++            </div>
++            ` : ''}
++
++            <script src="${localJsBarcodePath}"></script>
++            <script>
++                window.onload = () => {
++                    try {
++                        if (document.getElementById('receipt-barcode-svg')) {
++                            JsBarcode("#receipt-barcode-svg", "${saleId}", {
++                                format: "CODE128",
++                                width: 1.2,
++                                height: 35,
++                                displayValue: true,
++                                fontSize: 10,
++                                margin: 0
++                            });
++                        }
++                    } catch(e) {
++                        console.error("Barcode print error:", e);
++                    }
++                };
++            </script>
+         </body>
+         </html>
+         `;
+         
+         // Write the HTML to a local file inside the workspace for immediate diagnostic analysis!
+         const fs = require('fs');
+-        const path = require('path');
+         try {
+             fs.writeFileSync(path.join(__dirname, 'receipt_debug.html'), html, 'utf8');
+             console.log("Diagnostic receipt written successfully!");
+@@ -569,20 +1146,168 @@ window.printThermalReceipt = async (sale) => {
+         }
+ 
+         utils.showToast("Yazd─▒r─▒l─▒yor...");
+-        await ipcRenderer.invoke('print-label-sheet', { html, silent: true });
++        await ipcRenderer.invoke('print-label-sheet', { html, silent: true, printerName: printPrinter });
+     } catch (err) {
+         console.error("Thermal receipt print error:", err);
+         utils.showToast("Yazd─▒r─▒l─▒rken bir hata olu┼ştu.", "error");
+     }
+ };
+ 
++window.updateReceiptLivePreview = () => {
++    const previewEl = document.getElementById('receipt-live-preview');
++    if (!previewEl) return;
++
++    const size = document.getElementById('settings-print-size')?.value || '80mm';
++    const showLogo = document.getElementById('settings-print-show-logo')?.checked;
++    const showTitle = document.getElementById('settings-print-show-title')?.checked;
++    const showAddress = document.getElementById('settings-print-show-address')?.checked;
++    const showDatetime = document.getElementById('settings-print-show-datetime')?.checked;
++    const showCashier = document.getElementById('settings-print-show-cashier')?.checked;
++    const showKdv = document.getElementById('settings-print-show-kdv')?.checked;
++    const showBarcode = document.getElementById('settings-print-show-barcode')?.checked;
++    const footerText = document.getElementById('settings-print-footer')?.value || '';
++
++    previewEl.className = 'receipt-paper-preview';
++    if (size === '58mm') {
++        previewEl.classList.add('size-58mm');
++    } else if (size === 'A4') {
++        previewEl.classList.add('size-A4');
++    } else {
++        previewEl.classList.add('size-80mm');
++    }
++
++    let html = '';
++    html += '<div class="receipt-preview-header">';
++    if (showLogo) {
++        html += '<div class="receipt-preview-logo">­şÅ¬</div>';
++    }
++    if (showTitle) {
++        html += `<div class="receipt-preview-title">${localStorage.getItem('businessName') || 'MARKET POS'}</div>`;
++    }
++    if (showAddress) {
++        const address = localStorage.getItem('businessAddress') || '';
++        if (address) {
++            html += `<div class="receipt-preview-address">${address}</div>`;
++        }
++    }
++    html += '<div style="font-size: 9px; font-weight: bold; margin-top: 2px;">F─░┼Ş / SATI┼Ş BELGES─░</div>';
++    html += '</div>';
++
++    html += '<div class="receipt-preview-meta">';
++    if (showDatetime) {
++        html += `<div class="receipt-preview-meta-row"><span>Tarih:</span><span>${new Date().toLocaleString('tr-TR')}</span></div>`;
++    }
++    html += `<div class="receipt-preview-meta-row"><span>Fi┼ş No:</span><span>#123456</span></div>`;
++    if (showCashier) {
++        html += `<div class="receipt-preview-meta-row"><span>Kasiyer:</span><span>${localStorage.getItem('userName') || 'Kasiyer'}</span></div>`;
++    }
++    html += `<div class="receipt-preview-meta-row"><span>├ûdeme:</span><span>Nakit</span></div>`;
++    html += '</div>';
++
++    html += '<div class="receipt-preview-items">';
++    html += `
++        <div class="receipt-preview-item-row" style="font-weight: 800; border-bottom: 1px dashed #cbd5e1; padding-bottom: 2px;">
++            <span>├£r├╝n Ad─▒</span>
++            <span>Tutar</span>
++        </div>
++        <div class="receipt-preview-item-row">
++            <div class="receipt-preview-item-desc">
++                <span style="font-weight: bold;">S├╝ta┼ş S├╝t 1L</span>
++                <span style="color:#64748b; font-size: 8px;">1 x 32.50 Ôé║</span>
++            </div>
++            <span style="font-weight: bold; align-self: center;">32.50 Ôé║</span>
++        </div>
++        <div class="receipt-preview-item-row">
++            <div class="receipt-preview-item-desc">
++                <span style="font-weight: bold;">Ekmek 250g</span>
++                <span style="color:#64748b; font-size: 8px;">2 x 10.00 Ôé║</span>
++            </div>
++            <span style="font-weight: bold; align-self: center;">20.00 Ôé║</span>
++        </div>
++    `;
++    html += '</div>';
++
++    html += '<div class="receipt-preview-totals">';
++    if (showKdv) {
++        html += `
++            <div class="receipt-preview-total-row"><span>Ara Toplam:</span><span>44.49 Ôé║</span></div>
++            <div class="receipt-preview-total-row"><span>KDV Toplam─▒:</span><span>8.01 Ôé║</span></div>
++        `;
++    }
++    html += `
++        <div class="receipt-preview-total-row" style="color:#f59e0b; font-size:11px;">
++            <span>─░ndirim (demo):</span><span>-5.00 Ôé║</span>
++        </div>
++        <div class="receipt-preview-total-row grand-total">
++            <span>GENEL TOPLAM:</span>
++            <span>47.50 Ôé║</span>
++        </div>
++    `;
++    html += '</div>';
++
++    if (showKdv) {
++        // KDV tablosu kald─▒r─▒ld─▒ ÔÇö sadece ARA TOPLAM + KDV TOPLAMI sat─▒rlar─▒ tutuluyor (yukar─▒da)
++    }
++
++    if (footerText.trim()) {
++        html += `<div class="receipt-preview-footer">${footerText.replace(/\\n/g, '<br>').replace(/\n/g, '<br>')}</div>`;
++    } else {
++        html += `<div class="receipt-preview-footer">Te┼şekk├╝r Ederiz!<br>Yine Bekleriz.</div>`;
++    }
++
++    if (showBarcode) {
++        html += `
++            <div class="receipt-preview-barcode-container">
++                <svg id="receipt-preview-barcode-svg" class="receipt-preview-barcode-svg"></svg>
++            </div>
++        `;
++    }
++
++    previewEl.innerHTML = html;
++
++    if (showBarcode && window.JsBarcode) {
++        try {
++            window.JsBarcode("#receipt-preview-barcode-svg", "123456789012", {
++                format: "EAN13",
++                width: 1.0,
++                height: 25,
++                displayValue: true,
++                fontSize: 8,
++                margin: 0
++            });
++        } catch(e) {
++            console.error("Preview JsBarcode error:", e);
++        }
++    }
++};
++
+ // ---------------------------------------------------------
+ // 5. INITIALIZATION
+ // ---------------------------------------------------------
+ 
++function syncDbSettingsToLocalStorage(dbSettings) {
++    if (!dbSettings || typeof dbSettings !== 'object') return;
++    for (const key of Object.keys(dbSettings)) {
++        const val = dbSettings[key];
++        if (val !== undefined && val !== null) {
++            if (typeof val === 'object') {
++                localStorage.setItem(key, JSON.stringify(val));
++            } else {
++                localStorage.setItem(key, String(val));
++            }
++        }
++    }
++}
++
+ async function init() {
+     try {
+         console.log("App starting...");
++        try {
++            const dbSettings = await ipcRenderer.invoke('get-db-settings') || {};
++            syncDbSettingsToLocalStorage(dbSettings);
++        } catch (settingsErr) {
++            console.error("Failed to load settings from DB:", settingsErr);
++        }
+         await reloadData();
+         
+         const settings = uiManager.loadSettingsUI();
+@@ -591,6 +1316,7 @@ async function init() {
+ 
+         renderQuickButtons();
+         setupEventListeners();
++        setupTouchRefundMode();
+         window.initAutoBackup().catch(console.error);
+         
+         const updateClock = () => {
+@@ -716,6 +1442,93 @@ async function reloadData() {
+ }
+ 
+ function setupEventListeners() {
++    // ÔöÇÔöÇÔöÇ ─░ND─░R─░M BUTONLARI ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
++    const applyDiscountBtn = document.getElementById('apply-discount-btn');
++    const clearDiscountBtn = document.getElementById('clear-discount-btn');
++
++    if (applyDiscountBtn) {
++        applyDiscountBtn.onclick = () => {
++            const type = document.getElementById('discount-type')?.value || 'amount';
++            const value = parseFloat(document.getElementById('discount-value')?.value) || 0;
++            if (value <= 0) {
++                utils.showToast('L├╝tfen ge├ğerli bir indirim de─şeri girin.', 'warning');
++                return;
++            }
++            const totals = cartManager.calculateTotals(currentKdvRate);
++            if (type === 'amount' && value >= totals.subtotal + totals.tax) {
++                utils.showToast('─░ndirim tutar─▒ sepet toplam─▒n─▒ ge├ğemez.', 'warning');
++                return;
++            }
++            if (type === 'percent' && value > 100) {
++                utils.showToast('Y├╝zde de─şeri 100\'den b├╝y├╝k olamaz.', 'warning');
++                return;
++            }
++            cartManager.setDiscount(type, value);
++            renderCart();
++            const label = type === 'percent' ? `%${value}` : `${value.toFixed(2)} Ôé║`;
++            utils.showToast(`─░ndirim uyguland─▒: ${label}`, 'success');
++        };
++    }
++
++    if (clearDiscountBtn) {
++        clearDiscountBtn.onclick = () => {
++            cartManager.clearDiscount();
++            const dvInput = document.getElementById('discount-value');
++            if (dvInput) dvInput.value = '';
++            renderCart();
++            utils.showToast('─░ndirim kald─▒r─▒ld─▒.', 'info');
++        };
++    }
++
++    // ÔöÇÔöÇÔöÇ LOGO Y├£KLEME BUTONLARI ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
++    const uploadLogoBtn = document.getElementById('upload-logo-btn');
++    const deleteLogoBtn = document.getElementById('delete-logo-btn');
++    const logoPreviewImg = document.getElementById('logo-preview-img');
++    const logoPreviewEmoji = document.getElementById('logo-preview-emoji');
++
++    const setLogoPreview = (base64) => {
++        if (base64 && logoPreviewImg && logoPreviewEmoji) {
++            logoPreviewImg.src = base64;
++            logoPreviewImg.style.display = 'block';
++            logoPreviewEmoji.style.display = 'none';
++        } else if (logoPreviewImg && logoPreviewEmoji) {
++            logoPreviewImg.style.display = 'none';
++            logoPreviewEmoji.style.display = '';
++        }
++    };
++
++    // Sayfa a├ğ─▒l─▒┼ş─▒nda mevcut logoyu y├╝kle
++    ipcRenderer.invoke('get-business-logo').then(base64 => {
++        setLogoPreview(base64);
++    }).catch(() => {});
++
++    if (uploadLogoBtn) {
++        uploadLogoBtn.onclick = async () => {
++            try {
++                const result = await ipcRenderer.invoke('upload-business-logo');
++                if (result && result.base64) {
++                    setLogoPreview(result.base64);
++                    utils.showToast('Logo ba┼şar─▒yla y├╝klendi!', 'success');
++                }
++            } catch (err) {
++                console.error('Logo y├╝kleme hatas─▒:', err);
++                utils.showToast('Logo y├╝klenirken hata olu┼ştu.', 'error');
++            }
++        };
++    }
++
++    if (deleteLogoBtn) {
++        deleteLogoBtn.onclick = async () => {
++            try {
++                await ipcRenderer.invoke('delete-business-logo');
++                setLogoPreview(null);
++                utils.showToast('Logo silindi.', 'success');
++            } catch (err) {
++                utils.showToast('Logo silinirken hata olu┼ştu.', 'error');
++            }
++        };
++    }
++
+     // Infinite Scroll for Inventory List (Sentinel Observer)
+     const sentinel = document.getElementById('inventory-sentinel');
+     if (sentinel) {
+@@ -735,6 +1548,7 @@ function setupEventListeners() {
+         observer.observe(sentinel);
+     }
+ 
++
+     // Navigation
+     document.querySelectorAll('.nav-btn').forEach(btn => {
+         btn.onclick = () => {
+@@ -999,7 +1813,9 @@ function setupEventListeners() {
+     if (finalizeBtn) {
+         finalizeBtn.onclick = async () => {
+             const cart = cartManager.getCart();
+-            const total = cartManager.calculateTotals(currentKdvRate).total;
++            const totalsData = cartManager.calculateTotals(currentKdvRate);
++            const total = totalsData.total;
++            const discountAmount = totalsData.discountAmount || 0;
+             if (cart.length === 0) { utils.showToast("Sepet bo┼ş!", "warning"); return; }
+             
+             // Get active payment method from DOM
+@@ -1059,7 +1875,8 @@ function setupEventListeners() {
+                         description: `Sat─▒┼ş Fi┼şi #${Date.now().toString().slice(-6)}`
+                     });
+                 }
+-                const saleId = await actions.checkout(cart, total, finalPaymentMethod, activeCashierName);
++                // ─░ndirim bilgisini de actions.checkout'a g├Ânder
++                const saleId = await actions.checkout(cart, total, finalPaymentMethod, activeCashierName, discountAmount);
+                 if (saleId) {
+                     if (btnVeresiyeActive) {
+                         const clearCustBtn = document.getElementById('clear-selected-customer');
+@@ -1075,12 +1892,16 @@ function setupEventListeners() {
+                             total_amount: total,
+                             items: cartCopy,
+                             paymentMethod: finalPaymentMethod,
+-                            cashier: activeCashierName
++                            cashier: activeCashierName,
++                            discount: discountAmount
+                         };
+                         window.printThermalReceipt(saleObj);
+                     }
+ 
+                     cartManager.clearCart(); renderCart();
++                    // ─░ndirim input alan─▒n─▒ temizle
++                    const dvInput = document.getElementById('discount-value');
++                    if (dvInput) dvInput.value = '';
+                     
+                     if (isRefundMode) {
+                         const refundBtn = document.getElementById('refund-mode-btn');
+@@ -1481,7 +2302,7 @@ function setupEventListeners() {
+ 
+     const saveSettingsBtns = document.querySelectorAll('.save-settings-btn-shared');
+     saveSettingsBtns.forEach(btn => {
+-        btn.onclick = () => {
++        btn.onclick = async () => {
+             const bn = document.getElementById('settings-business-name').value;
+             const ba = document.getElementById('settings-business-address').value;
+             const un = document.getElementById('settings-user-name').value;
+@@ -1529,6 +2350,29 @@ function setupEventListeners() {
+             localStorage.setItem('posIp', posIp);
+             localStorage.setItem('posPort', posPort);
+             localStorage.setItem('posCom', posCom);
++
++            // Yazd─▒rma Ayarlar─▒n─▒ Oku ve Kaydet
++            const printPrinter = document.getElementById('settings-print-printer') ? document.getElementById('settings-print-printer').value : '';
++            const printSize = document.getElementById('settings-print-size') ? document.getElementById('settings-print-size').value : '80mm';
++            const printShowLogo = document.getElementById('settings-print-show-logo') ? document.getElementById('settings-print-show-logo').checked : true;
++            const printShowTitle = document.getElementById('settings-print-show-title') ? document.getElementById('settings-print-show-title').checked : true;
++            const printShowAddress = document.getElementById('settings-print-show-address') ? document.getElementById('settings-print-show-address').checked : true;
++            const printShowDatetime = document.getElementById('settings-print-show-datetime') ? document.getElementById('settings-print-show-datetime').checked : true;
++            const printShowCashier = document.getElementById('settings-print-show-cashier') ? document.getElementById('settings-print-show-cashier').checked : true;
++            const printShowKdv = document.getElementById('settings-print-show-kdv') ? document.getElementById('settings-print-show-kdv').checked : true;
++            const printShowBarcode = document.getElementById('settings-print-show-barcode') ? document.getElementById('settings-print-show-barcode').checked : true;
++            const printFooter = document.getElementById('settings-print-footer') ? document.getElementById('settings-print-footer').value : '';
++
++            localStorage.setItem('printPrinter', printPrinter);
++            localStorage.setItem('printSize', printSize);
++            localStorage.setItem('printShowLogo', printShowLogo ? 'true' : 'false');
++            localStorage.setItem('printShowTitle', printShowTitle ? 'true' : 'false');
++            localStorage.setItem('printShowAddress', printShowAddress ? 'true' : 'false');
++            localStorage.setItem('printShowDatetime', printShowDatetime ? 'true' : 'false');
++            localStorage.setItem('printShowCashier', printShowCashier ? 'true' : 'false');
++            localStorage.setItem('printShowKdv', printShowKdv ? 'true' : 'false');
++            localStorage.setItem('printShowBarcode', printShowBarcode ? 'true' : 'false');
++            localStorage.setItem('printFooter', printFooter);
+             
+             applyTouchScale(ts);
+             applyQuickImageSize(qis);
+@@ -1554,6 +2398,40 @@ function setupEventListeners() {
+                 renderQuickButtonsFiltered();
+             }
+             
++            // Save settings to database
++            const settingsObj = {
++                businessName: bn,
++                businessAddress: ba,
++                userName: un,
++                kdvRate: kr,
++                autoPrint: ap,
++                backupInterval: bi,
++                backupPath: bp,
++                touchScale: ts,
++                quickItemImageSize: qis,
++                scalePrefix: scalePrefix,
++                scales: scales,
++                posConnType: posConnType,
++                posIp: posIp,
++                posPort: posPort,
++                posCom: posCom,
++                printPrinter: printPrinter,
++                printSize: printSize,
++                printShowLogo: printShowLogo,
++                printShowTitle: printShowTitle,
++                printShowAddress: printShowAddress,
++                printShowDatetime: printShowDatetime,
++                printShowCashier: printShowCashier,
++                printShowKdv: printShowKdv,
++                printShowBarcode: printShowBarcode,
++                printFooter: printFooter,
++                quickGroups: quickGroups,
++                quickItems: quickGroups["Genel"] || [],
++                theme: localStorage.getItem('theme') || 'dark',
++                sidebarCollapsed: localStorage.getItem('sidebarCollapsed') || 'false'
++            };
++            await ipcRenderer.invoke('save-db-settings', settingsObj).catch(console.error);
++            
+             utils.showToast("Ayarlar ba┼şar─▒yla kaydedildi.");
+             window.loadSettingsBackupsUI().catch(console.error);
+             
+@@ -1640,7 +2518,7 @@ function setupEventListeners() {
+                 restoreFocus();
+             };
+             
+-            groupSave.onclick = () => {
++            groupSave.onclick = async () => {
+                 const groupName = groupInput.value.trim();
+                 if (!groupName) {
+                     utils.showToast("Grup ad─▒ bo┼ş olamaz.", "warning");
+@@ -1659,6 +2537,7 @@ function setupEventListeners() {
+                 // Yeni bo┼ş grubu olu┼ştur
+                 quickGroups[groupName] = [];
+                 localStorage.setItem('quickGroups', JSON.stringify(quickGroups));
++                await ipcRenderer.invoke('save-db-settings', { quickGroups }).catch(console.error);
+                 
+                 activeSettingsGroup = groupName;
+                 populateSettingsGroupSelect();
+@@ -1690,7 +2569,7 @@ function setupEventListeners() {
+ 
+     const deleteQuickGroupBtn = document.getElementById('delete-quick-group-btn');
+     if (deleteQuickGroupBtn) {
+-        deleteQuickGroupBtn.onclick = () => {
++        deleteQuickGroupBtn.onclick = async () => {
+             if (activeSettingsGroup === "Genel") {
+                 utils.showToast("Varsay─▒lan 'Genel' grubu silinemez.", "warning");
+                 return;
+@@ -1699,6 +2578,7 @@ function setupEventListeners() {
+             if (confirm(`"${activeSettingsGroup}" grubunu silmek istedi─şinize emin misiniz?`)) {
+                 delete quickGroups[activeSettingsGroup];
+                 localStorage.setItem('quickGroups', JSON.stringify(quickGroups));
++                await ipcRenderer.invoke('save-db-settings', { quickGroups }).catch(console.error);
+                 
+                 activeSettingsGroup = "Genel";
+                 populateSettingsGroupSelect();
+@@ -1722,9 +2602,10 @@ function setupEventListeners() {
+     // Fi┼ş yazd─▒rma ayar─▒n─▒ an─▒nda kaydet
+     const autoPrintEl = document.getElementById('settings-auto-print');
+     if (autoPrintEl) {
+-        autoPrintEl.onchange = (e) => {
++        autoPrintEl.onchange = async (e) => {
+             const val = e.target.checked;
+             localStorage.setItem('autoPrint', val ? 'true' : 'false');
++            await ipcRenderer.invoke('save-db-settings', { autoPrint: val }).catch(console.error);
+             utils.showToast(val ? "Otomatik fi┼ş yazd─▒rma AKT─░F" : "Otomatik fi┼ş yazd─▒rma DEVRE DI┼ŞI", val ? "success" : "info");
+         };
+     }
+@@ -1816,6 +2697,7 @@ function setupEventListeners() {
+ 
+                     scales.push({ name, type, ip, port, com });
+                     localStorage.setItem('scales', JSON.stringify(scales));
++                    await ipcRenderer.invoke('save-db-settings', { scales }).catch(console.error);
+                     
+                     // Listeyi yeniden ├ğiz
+                     uiManager.renderScalesList(scales);
+@@ -1856,6 +2738,7 @@ function setupEventListeners() {
+                     if (idx >= 0 && idx < scales.length) {
+                         const removed = scales.splice(idx, 1);
+                         localStorage.setItem('scales', JSON.stringify(scales));
++                        await ipcRenderer.invoke('save-db-settings', { scales }).catch(console.error);
+                         uiManager.renderScalesList(scales);
+                         utils.showToast(`${removed[0].name} listeden silindi.`, "info");
+                     }
+@@ -2030,6 +2913,13 @@ function setupEventListeners() {
+         };
+     }
+ 
++    const printEndOfDayBtn = document.getElementById('print-end-of-day-btn');
++    if (printEndOfDayBtn) {
++        printEndOfDayBtn.onclick = () => {
++            window.printEndOfDayReport();
++        };
++    }
++
+     // --- F─░YAT G├ûR VE ┼Ş─░M┼ŞEK ---
+     const priceCheckBtn = document.getElementById('price-check-btn');
+     const toggleQuickBtn = document.getElementById('toggle-quick-items');
+@@ -2054,11 +2944,12 @@ function setupEventListeners() {
+             salesView.classList.add('hide-quick-items');
+         }
+ 
+-        toggleQuickBtn.onclick = () => {
++        toggleQuickBtn.onclick = async () => {
+             if (salesView) {
+                 salesView.classList.toggle('hide-quick-items');
+                 const isHidden = salesView.classList.contains('hide-quick-items');
+                 localStorage.setItem('hideQuickItems', isHidden ? 'true' : 'false');
++                await ipcRenderer.invoke('save-db-settings', { hideQuickItems: isHidden ? 'true' : 'false' }).catch(console.error);
+             }
+         };
+     }
+@@ -2090,6 +2981,18 @@ function setupEventListeners() {
+         if (e.key === 'F1') { e.preventDefault(); showPriceCheck(); }
+         if (e.key === 'F2') { e.preventDefault(); const suspBtn = document.getElementById('suspend-cart-btn'); if (suspBtn) suspBtn.click(); }
+         if (e.key === 'Escape') { document.querySelectorAll('.modal').forEach(m => m.classList.remove('active')); restoreFocus(); }
++        if (e.key === 'F9') {
++            e.preventDefault();
++            const modal = document.getElementById('shortcuts-modal');
++            if (modal) {
++                if (modal.classList.contains('active')) {
++                    modal.classList.remove('active');
++                    restoreFocus();
++                } else {
++                    window.openShortcutsModal();
++                }
++            }
++        }
+         if (e.key === 'F10' || e.key === 'F12') { 
+             const finBtn = document.getElementById('finalize-sale');
+             if (finBtn) finBtn.click();
+@@ -2140,14 +3043,30 @@ function setupEventListeners() {
+     // Theme Toggle
+     const themeBtn = document.getElementById('theme-toggle');
+     if (themeBtn) {
+-        themeBtn.onclick = () => {
++        themeBtn.onclick = async () => {
+             document.body.classList.toggle('light-mode');
+             const isLight = document.body.classList.contains('light-mode');
+             localStorage.setItem('theme', isLight ? 'light' : 'dark');
++            await ipcRenderer.invoke('save-db-settings', { theme: isLight ? 'light' : 'dark' }).catch(console.error);
+             themeBtn.querySelector('span').textContent = isLight ? 'light_mode' : 'dark_mode';
+         };
+     }
+ 
++    // Keyboard Shortcuts Modal Toggle
++    window.openShortcutsModal = () => {
++        const modal = document.getElementById('shortcuts-modal');
++        if (modal) {
++            modal.classList.add('active');
++        }
++    };
++    
++    const shortcutsBtn = document.getElementById('shortcuts-guide-btn');
++    if (shortcutsBtn) {
++        shortcutsBtn.onclick = () => {
++            window.openShortcutsModal();
++        };
++    }
++
+     // Sidebar Collapse Toggle
+     const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
+     const sidebarEl = document.querySelector('.sidebar');
+@@ -2160,7 +3079,7 @@ function setupEventListeners() {
+             if (icon) icon.textContent = 'menu';
+         }
+ 
+-        toggleSidebarBtn.onclick = () => {
++        toggleSidebarBtn.onclick = async () => {
+             sidebarEl.classList.toggle('collapsed');
+             const isCollapsed = sidebarEl.classList.contains('collapsed');
+             const icon = toggleSidebarBtn.querySelector('.material-symbols-rounded');
+@@ -2168,6 +3087,7 @@ function setupEventListeners() {
+                 icon.textContent = isCollapsed ? 'menu' : 'menu_open';
+             }
+             localStorage.setItem('sidebarCollapsed', isCollapsed ? 'true' : 'false');
++            await ipcRenderer.invoke('save-db-settings', { sidebarCollapsed: isCollapsed ? 'true' : 'false' }).catch(console.error);
+         };
+     }
+ 
+@@ -2327,6 +3247,7 @@ function setupEventListeners() {
+                 }
+                 localStorage.setItem('quickGroups', JSON.stringify(quickGroups));
+                 localStorage.setItem('quickItems', JSON.stringify(quickGroups["Genel"] || [])); // Legacy deste─şi
++                await ipcRenderer.invoke('save-db-settings', { quickGroups, quickItems: quickGroups["Genel"] || [] }).catch(console.error);
+                 document.getElementById('product-modal').classList.remove('active');
+                 await reloadData();
+             }
+@@ -2779,7 +3700,18 @@ function renderCart() {
+     list.innerHTML = cart.length > 0 ? cart.map((item, idx) => {
+         const isKg = (item.unit || 'adet').toLowerCase().trim() === 'kg';
+         const qtyStep = isKg ? '0.001' : '1';
+-        return `<div class="cart-item"><div class="item-info"><span>${item.name}</span><small>${item.barcode} | KDV: %${item.kdv !== undefined ? item.kdv : currentKdvRate}</small></div><div class="item-qty"><button onclick="window.updateQty(${idx}, -1)">-</button><input type="number" class="cart-qty-input" value="${item.quantity}" step="${qtyStep}" min="0.001" onchange="window.setCartItemQty(${idx}, this.value)" oninput="window.setCartItemQtyLive(${idx}, this.value)"><button onclick="window.updateQty(${idx}, 1)">+</button></div><div class="item-price-details"><span class="unit-price">${item.price.toFixed(2)} Ôé║</span><span class="total-price">${(item.price * item.quantity).toFixed(2)} Ôé║</span></div><button onclick="window.deleteFromCart(${idx})" class="delete-btn"><span class="material-symbols-rounded">delete</span></button></div>`;
++        
++        let stockBadgeHtml = '';
++        if (item.stock !== undefined) {
++            const limit = item.criticalStock !== undefined ? item.criticalStock : 10;
++            const remainingStock = item.stock - item.quantity;
++            if (remainingStock < limit) {
++                const formattedStock = Number(remainingStock.toFixed(3));
++                stockBadgeHtml = `<span style="display: inline-flex; align-items: center; gap: 2px; padding: 2px 6px; font-size: 10px; font-weight: 700; color: #ef4444; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 4px; margin-left: 6px; vertical-align: middle; flex-shrink: 0;" title="Kritik Stok Limiti: ${limit}">D├╝┼ş├╝k Stok (Kalan: ${formattedStock})</span>`;
++            }
++        }
++        
++        return `<div class="cart-item"><div class="item-info"><span style="display: flex; align-items: center; flex-wrap: wrap; gap: 4px;">${item.name}${stockBadgeHtml}</span><small>${item.barcode} | KDV: %${item.kdv !== undefined ? item.kdv : currentKdvRate}</small></div><div class="item-qty"><button onclick="window.updateQty(${idx}, -1)">-</button><input type="number" class="cart-qty-input" value="${item.quantity}" step="${qtyStep}" min="0.001" onchange="window.setCartItemQty(${idx}, this.value)" oninput="window.setCartItemQtyLive(${idx}, this.value)"><button onclick="window.updateQty(${idx}, 1)">+</button></div><div class="item-price-details"><span class="unit-price">${item.price.toFixed(2)} Ôé║</span><span class="total-price">${(item.price * item.quantity).toFixed(2)} Ôé║</span></div><button onclick="window.deleteFromCart(${idx})" class="delete-btn"><span class="material-symbols-rounded">delete</span></button></div>`;
+     }).join('') : '<div class="empty-cart-msg">Sepet Bo┼ş</div>';
+     const totals = cartManager.calculateTotals(currentKdvRate);
+     const subtotalEl = document.getElementById('subtotal');
+@@ -2789,18 +3721,27 @@ function renderCart() {
+ 
+     if (subtotalEl) subtotalEl.textContent = `${totals.subtotal.toFixed(2)} Ôé║`;
+     if (taxEl) taxEl.textContent = `${totals.tax.toFixed(2)} Ôé║`;
+-    
+-    let labelText = `KDV (%${currentKdvRate})`;
+-    if (cart.length > 0) {
+-        const distinctKdvRates = [...new Set(cart.map(item => item.kdv !== undefined ? item.kdv : currentKdvRate))].sort((a, b) => a - b);
+-        if (distinctKdvRates.length === 1) {
+-            labelText = `KDV (%${distinctKdvRates[0]})`;
++    if (taxLabelEl) taxLabelEl.textContent = `KDV Toplam─▒`;
++    if (totalEl) totalEl.textContent = `${totals.total.toFixed(2)} Ôé║`;
++
++    // ─░ndirim sat─▒r─▒n─▒ g├╝ncelle
++    const discountRow = document.getElementById('discount-row');
++    const discountAmountDisplay = document.getElementById('discount-amount-display');
++    const discountRowLabel = document.getElementById('discount-row-label');
++    if (discountRow && discountAmountDisplay) {
++        const disc = cartManager.getDiscount();
++        if (totals.discountAmount > 0) {
++            discountRow.style.display = 'flex';
++            discountAmountDisplay.textContent = `-${totals.discountAmount.toFixed(2)} Ôé║`;
++            if (discountRowLabel) {
++                discountRowLabel.textContent = disc.type === 'percent'
++                    ? `─░ndirim (%${disc.value})`
++                    : `─░ndirim`;
++            }
+         } else {
+-            labelText = `KDV (├çoklu: %${distinctKdvRates.join(', %')})`;
++            discountRow.style.display = 'none';
+         }
+     }
+-    if (taxLabelEl) taxLabelEl.textContent = labelText;
+-    if (totalEl) totalEl.textContent = `${totals.total.toFixed(2)} Ôé║`;
+     
+     // Nakit+POS aktifse tutarlar─▒ sepet de─şi┼şimine g├Âre g├╝ncelle
+     const btnMixed = document.getElementById('btn-mixed');
+@@ -2819,6 +3760,7 @@ function renderCart() {
+     }
+ }
+ 
++
+ // ---------------------------------------------------------
+ // 7. HELPERS
+ // ---------------------------------------------------------
+@@ -3026,7 +3968,8 @@ function showSettingsSubGroup(groupId) {
+         'settings-group-pos',
+         'settings-group-touch',
+         'settings-group-cashier',
+-        'settings-group-backup'
++        'settings-group-backup',
++        'settings-group-printing'
+     ];
+     
+     if (!groupId) {
+@@ -3048,7 +3991,8 @@ function showSettingsSubGroup(groupId) {
+             'settings-group-pos': 'POS Entegrasyonu',
+             'settings-group-touch': 'Dokunmatik Ekran Ayarlar─▒',
+             'settings-group-cashier': 'Kasiyer Y├Ânetimi',
+-            'settings-group-backup': 'Yedekleme & Veri Y├Ânetimi'
++            'settings-group-backup': 'Yedekleme & Veri Y├Ânetimi',
++            'settings-group-printing': 'Yazd─▒rma Tercihleri'
+         };
+         if (titleEl) titleEl.textContent = groupTitles[groupId] || 'Ayarlar';
+         
+@@ -3549,8 +4493,9 @@ window.runBackup = async (isManual = false) => {
+             id: Date.now(),
+             date: dateStr,
+             type: 'local',
+-            size: (backupStr.length / 1024).toFixed(2) + ' KB',
+-            data: backupData
++            size: (backupStr.length / 1024).toFixed(2) + ' KB'
++            // NOT: 'data' alan─▒ localStorage boyut s─▒n─▒r─▒n─▒ (5-10MB) a┼şabilece─şinden
++            // burada saklanm─▒yor. Ger├ğek yedek dosyaya kaydediliyor (save-backup-file).
+         });
+         
+         if (localBackups.length > 3) {
+@@ -3637,27 +4582,34 @@ window.restoreFromBackupData = async (data) => {
+             throw new Error('Ge├ğersiz yedek verisi.');
+         }
+         
+-        let products = null;
+-        let sales = null;
+-        
+-        // Extract database tables
+-        if (data.products && data.sales) {
+-            products = data.products;
+-            sales = data.sales;
+-        } else if (data.db && data.db.products && data.db.sales) {
+-            products = data.db.products;
+-            sales = data.db.sales;
+-        } else if (data.dbData && data.dbData.products && data.dbData.sales) {
+-            products = data.dbData.products;
+-            sales = data.dbData.sales;
++        // Yedek format─▒: { db: {...} } veya { products: [...], ... } veya { dbData: {...} }
++        let source = null;
++        if (data.db && data.db.products) {
++            source = data.db;
++        } else if (data.products) {
++            source = data;
++        } else if (data.dbData && data.dbData.products) {
++            source = data.dbData;
+         }
+         
+-        if (!products || !sales) {
+-            throw new Error('Yedek dosyas─▒ gerekli veritaban─▒ tablolar─▒n─▒ (├╝r├╝nler ve sat─▒┼şlar) i├ğermiyor.');
++        if (!source || !source.products) {
++            throw new Error('Yedek dosyas─▒ gerekli veritaban─▒ tablolar─▒n─▒ (├╝r├╝nler) i├ğermiyor.');
+         }
+         
++        // T├╝m tablolar─▒ g├Ânder
++        const dbPayload = {
++            products:               source.products              || [],
++            sales:                  source.sales                 || [],
++            customers:              source.customers             || [],
++            customer_transactions:  source.customer_transactions || [],
++            invoices:               source.invoices              || [],
++            suppliers:              source.suppliers             || [],
++            supplier_transactions:  source.supplier_transactions || [],
++            settings:               source.settings              || {}
++        };
++        
+         // Restore database in main process
+-        const success = await ipcRenderer.invoke('restore-db-data', { products, sales });
++        const success = await ipcRenderer.invoke('restore-db-data', dbPayload);
+         if (!success) {
+             throw new Error('Veritaban─▒ geri y├╝klenirken hata olu┼ştu.');
+         }
+@@ -3828,9 +4780,22 @@ ipcRenderer.on('sync-server-info', (event, { addresses, port }) => {
+     }
+ });
+ 
+-ipcRenderer.on('refresh-data', () => {
++ipcRenderer.on('refresh-data', async () => {
+     console.log("Main process requested data refresh.");
+-    reloadData().catch(console.error);
++    try {
++        const dbSettings = await ipcRenderer.invoke('get-db-settings') || {};
++        syncDbSettingsToLocalStorage(dbSettings);
++    } catch (settingsErr) {
++        console.error("Failed to refresh settings from DB:", settingsErr);
++    }
++    await reloadData().catch(console.error);
++    try {
++        const settings = uiManager.loadSettingsUI();
++        currentKdvRate = settings.kdvRate;
++        updateSidebarUI(settings.businessName, settings.userName);
++    } catch (uiErr) {
++        console.error("Failed to reload Settings UI on refresh:", uiErr);
++    }
+ });
+ 
+ // G├╝ncelleme Olay Dinleyicileri (IPC)
+@@ -3885,6 +4850,18 @@ ipcRenderer.on('update-progress', (event, data) => {
+     if (progressSpeed) progressSpeed.textContent = `H─▒z: ${data.speed} | Transfer: ${data.transferred} / ${data.total}`;
+ });
+ 
++// perform-backup IPC kanal─▒ndan gelen tetikleyici (actions.js -> main.js -> buras─▒)
++ipcRenderer.on('trigger-manual-backup', async () => {
++    try {
++        if (typeof window.runBackup === 'function') {
++            await window.runBackup(true);
++        }
++    } catch (e) {
++        console.error('trigger-manual-backup error:', e);
++    }
++});
++
++
+ // --- DOKUNMAT─░K KASA (POS) ├ûZELL─░KLER─░ ---
+ function setupTouchPosFeatures() {
+     setupTouchNumpad();
+@@ -4224,7 +5201,8 @@ function loadCashiers() {
+     }
+     
+     activeCashierName = localStorage.getItem('activeCashier') || '';
+-    if (!activeCashierName && cashiers.length > 0) {
++    const activeExists = cashiers.some(c => c.name === activeCashierName);
++    if ((!activeCashierName || !activeExists) && cashiers.length > 0) {
+         activeCashierName = cashiers[0].name;
+         localStorage.setItem('activeCashier', activeCashierName);
+     }
+@@ -5448,12 +6426,27 @@ function setupCustomerFeatures() {
+             if (matched.length === 0) {
+                 vResultsDiv.innerHTML = '<div style="padding:10px; color:var(--text-muted); font-size:12px; text-align:center;">M├╝┼şteri bulunamad─▒</div>';
+             } else {
+-                vResultsDiv.innerHTML = matched.map(c => `
+-                    <div class="veresiye-autocomplete-item" data-id="${c.id}" data-name="${c.name}" data-balance="${c.balance || 0}" data-limit="${c.limit || 0}">
+-                        <div style="font-weight:700;">${c.name}</div>
+-                        <div style="font-size:11px; opacity:0.8;">Bor├ğ: ${(c.balance || 0).toFixed(2)} Ôé║</div>
+-                    </div>
+-                `).join('');
++                vResultsDiv.innerHTML = matched.map(c => {
++                    const balance = c.balance || 0;
++                    const limit = c.limit || 0;
++                    let badgeHtml = '';
++                    if (limit > 0) {
++                        if (balance >= limit) {
++                            badgeHtml = `<span style="display: inline-flex; align-items: center; padding: 2px 6px; font-size: 10px; font-weight: 700; color: #ef4444; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 4px; margin-left: 6px; vertical-align: middle;">Limit A┼ş─▒ld─▒!</span>`;
++                        } else if (balance >= limit * 0.9) {
++                            badgeHtml = `<span style="display: inline-flex; align-items: center; padding: 2px 6px; font-size: 10px; font-weight: 700; color: #f59e0b; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 4px; margin-left: 6px; vertical-align: middle;">Limit S─▒n─▒r─▒nda</span>`;
++                        }
++                    }
++                    return `
++                        <div class="veresiye-autocomplete-item" data-id="${c.id}" data-name="${c.name}" data-balance="${balance}" data-limit="${limit}">
++                            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px;">
++                                <span style="font-weight:700;">${c.name}</span>
++                                ${badgeHtml}
++                            </div>
++                            <div style="font-size:11px; opacity:0.8;">Bor├ğ: ${balance.toFixed(2)} Ôé║ ${limit > 0 ? `/ Limit: ${limit.toFixed(2)} Ôé║` : ''}</div>
++                        </div>
++                    `;
++                }).join('');
+             }
+             vResultsDiv.style.display = 'block';
+         });
+@@ -5466,8 +6459,17 @@ function setupCustomerFeatures() {
+                 const balance = parseFloat(item.dataset.balance) || 0;
+                 const limit = parseFloat(item.dataset.limit) || 0;
+ 
++                let badgeHtml = '';
++                if (limit > 0) {
++                    if (balance >= limit) {
++                        badgeHtml = `<span style="display: inline-flex; align-items: center; padding: 2px 6px; font-size: 10px; font-weight: 700; color: #ef4444; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 4px; margin-left: 6px; vertical-align: middle;">Limit A┼ş─▒ld─▒!</span>`;
++                    } else if (balance >= limit * 0.9) {
++                        badgeHtml = `<span style="display: inline-flex; align-items: center; padding: 2px 6px; font-size: 10px; font-weight: 700; color: #f59e0b; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 4px; margin-left: 6px; vertical-align: middle;">Limit S─▒n─▒r─▒nda</span>`;
++                    }
++                }
++
+                 document.getElementById('selected-customer-id').value = id;
+-                document.getElementById('selected-customer-info').innerHTML = `Se├ğilen M├╝┼şteri: <strong>${name}</strong><br><span style="font-size:11px; opacity:0.9;">Bor├ğ: ${balance.toFixed(2)} Ôé║ ${limit > 0 ? `/ Limit: ${limit.toFixed(2)} Ôé║` : ''}</span>`;
++                document.getElementById('selected-customer-info').innerHTML = `Se├ğilen M├╝┼şteri: <strong>${name}</strong>${badgeHtml}<br><span style="font-size:11px; opacity:0.9;">Bor├ğ: ${balance.toFixed(2)} Ôé║ ${limit > 0 ? `/ Limit: ${limit.toFixed(2)} Ôé║` : ''}</span>`;
+                 
+                 document.getElementById('selected-customer-display').style.display = 'flex';
+                 vSearchInput.style.display = 'none';
+@@ -5539,10 +6541,16 @@ window.renderInvoicesList = async () => {
+                             <td style="text-align: center;">${paymentBadge}</td>
+                             <td style="font-size:12px; color:var(--text-muted); font-weight:500;">${itemsCount} Kalem</td>
+                             <td style="font-weight:700; color:var(--primary-color); font-size:13px;">${(inv.totalAmount || 0).toFixed(2)} Ôé║</td>
+-                            <td style="text-align: center;">
++                            <td style="text-align: center; white-space: nowrap;">
+                                 <button onclick="window.viewInvoiceDetails('${inv.id}')" class="btn-icon" title="Detaylar─▒ G├Âr├╝nt├╝le" style="background:rgba(99, 102, 241, 0.1); color:var(--accent-color); width:28px; height:28px; border-radius:6px; border:none; cursor:pointer; display:inline-flex; align-items:center; justify-content:center;">
+                                     <span class="material-symbols-rounded" style="font-size:16px;">visibility</span>
+                                 </button>
++                                <button onclick="window.openInvoiceModal('${inv.id}')" class="btn-icon" title="Faturay─▒ D├╝zenle" style="background:rgba(245, 158, 11, 0.1); color:#f59e0b; width:28px; height:28px; border-radius:6px; border:none; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; margin-left: 4px;">
++                                    <span class="material-symbols-rounded" style="font-size:16px;">edit</span>
++                                </button>
++                                <button onclick="window.deleteInvoice('${inv.id}')" class="btn-icon" title="Faturay─▒ Sil" style="background:rgba(239, 68, 68, 0.1); color:var(--danger); width:28px; height:28px; border-radius:6px; border:none; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; margin-left: 4px;">
++                                    <span class="material-symbols-rounded" style="font-size:16px;">delete</span>
++                                </button>
+                             </td>
+                         </tr>
+                     `;
+@@ -5554,25 +6562,109 @@ window.renderInvoicesList = async () => {
+     }
+ };
+ 
+-window.openInvoiceModal = () => {
++window.openInvoiceModal = async (invoiceId = null) => {
+     const modal = document.getElementById('invoice-modal');
+     if (!modal) return;
+ 
+-    document.getElementById('inv-number').value = '';
+-    document.getElementById('inv-supplier').value = '';
+-    document.getElementById('inv-supplier-id').value = '';
+-    document.getElementById('inv-payment-method').value = 'Pe┼şin';
+-    document.getElementById('inv-date').value = new Date().toISOString().split('T')[0];
+-    document.getElementById('inv-description').value = '';
+-    document.getElementById('invoice-product-search').value = '';
++    const titleEl = document.getElementById('invoice-modal-title');
++
++    if (invoiceId) {
++        editingInvoiceId = invoiceId;
++        dbInvoices = await ipcRenderer.invoke('get-invoices') || [];
++        const inv = dbInvoices.find(i => i.id === invoiceId);
++        if (!inv) {
++            utils.showToast("Fatura bulunamad─▒!", "error");
++            return;
++        }
++
++        if (titleEl) titleEl.textContent = `Fatura D├╝zenle: ${inv.number}`;
++        document.getElementById('inv-number').value = inv.number;
++        document.getElementById('inv-supplier').value = inv.supplier;
++        document.getElementById('inv-supplier-id').value = inv.supplierId || '';
++        document.getElementById('inv-payment-method').value = inv.paymentMethod || 'Pe┼şin';
++        document.getElementById('inv-date').value = inv.date;
++        document.getElementById('inv-description').value = inv.description || '';
++        document.getElementById('invoice-product-search').value = '';
++
++        invoiceItems = (inv.items || []).map(item => ({
++            barcode: item.barcode,
++            name: item.name,
++            quantity: item.quantity,
++            purchasePrice: item.purchasePrice,
++            kdv: item.kdv,
++            salePrice: item.salePrice || item.price || 0
++        }));
++    } else {
++        editingInvoiceId = null;
++        if (titleEl) titleEl.textContent = 'Yeni ├£r├╝n Faturas─▒ Giri┼şi';
++        document.getElementById('inv-number').value = '';
++        document.getElementById('inv-supplier').value = '';
++        document.getElementById('inv-supplier-id').value = '';
++        document.getElementById('inv-payment-method').value = 'Pe┼şin';
++        document.getElementById('inv-date').value = new Date().toISOString().split('T')[0];
++        document.getElementById('inv-description').value = '';
++        document.getElementById('invoice-product-search').value = '';
++
++        invoiceItems = [];
++    }
+     
+-    invoiceItems = [];
+     renderInvoiceItemsTable();
+ 
+     modal.classList.add('active');
+     setTimeout(() => document.getElementById('inv-number').focus(), 150);
+ };
+ 
++window.deleteInvoice = async (invoiceId) => {
++    try {
++        dbInvoices = await ipcRenderer.invoke('get-invoices') || [];
++        const inv = dbInvoices.find(i => i.id === invoiceId);
++        if (!inv) {
++            utils.showToast("Fatura bulunamad─▒!", "error");
++            return;
++        }
++
++        // Check if stock will go below zero
++        const productsList = await ipcRenderer.invoke('get-products') || [];
++        let stockWarning = false;
++        let warningProducts = [];
++        
++        if (inv.items) {
++            for (const item of inv.items) {
++                const product = productsList.find(p => p.barcode === item.barcode);
++                if (product) {
++                    const currentStock = parseFloat(product.stock) || 0;
++                    const itemQty = parseFloat(item.quantity) || 0;
++                    if (currentStock - itemQty < 0) {
++                        stockWarning = true;
++                        warningProducts.push(`${product.name} (Mevcut Stok: ${currentStock}, D├╝┼ş├╝lecek: ${itemQty})`);
++                    }
++                }
++            }
++        }
++
++        let confirmMsg = `Bu faturay─▒ silmek istedi─şinize emin misiniz? Faturaya ait stok giri┼şleri geri al─▒nacakt─▒r.`;
++        if (stockWarning) {
++            confirmMsg = `D─░KKAT: Bu faturay─▒ silmek baz─▒ ├╝r├╝nlerin stoklar─▒n─▒ s─▒f─▒r─▒n alt─▒na d├╝┼ş├╝recektir:\n` + 
++                         warningProducts.join('\n') + 
++                         `\nYine de silmek istiyor musunuz?`;
++        }
++
++        utils.showCustomConfirm("Faturay─▒ Sil", confirmMsg, async () => {
++            const success = await ipcRenderer.invoke('delete-invoice', invoiceId);
++            if (success) {
++                utils.showToast("Fatura ba┼şar─▒yla silindi.");
++                await reloadData();
++                window.renderInvoicesList();
++            } else {
++                utils.showToast("Fatura silinirken bir hata olu┼ştu!", "error");
++            }
++        });
++    } catch (err) {
++        console.error("Fatura silme hatas─▒:", err);
++        utils.showToast("Fatura silinirken bir sistem hatas─▒ olu┼ştu.", "error");
++    }
++};
++
+ window.viewInvoiceDetails = async (invoiceId) => {
+     const modal = document.getElementById('invoice-details-modal');
+     if (!modal) return;
+@@ -5890,7 +6982,7 @@ function setupInvoiceFeatures() {
+             const supplierId = document.getElementById('inv-supplier-id').value.trim();
+ 
+             if (!num || !supplier || !date) {
+-                utils.showToast("L├╝tfen fatura no, tedarik├ği ve tarihi eksikosiz doldurun!", "warning");
++                utils.showToast("L├╝tfen fatura no, tedarik├ği ve tarihi eksiksiz doldurun!", "warning");
+                 return;
+             }
+ 
+@@ -5922,6 +7014,7 @@ function setupInvoiceFeatures() {
+             }
+ 
+             const invoiceObj = {
++                id: editingInvoiceId || undefined,
+                 number: num,
+                 supplier: supplier,
+                 supplierId: finalSupplierId || undefined,
+diff --git a/style.css b/style.css
+index 38c1d70..ad18fe1 100644
+--- a/style.css
++++ b/style.css
+@@ -279,6 +279,12 @@ body {
+     transition: background-color 0.3s, color 0.3s;
+ }
+ 
++select option {
++    background-color: var(--surface-color);
++    color: var(--text-main);
++}
++
++
+ .app-container {
+     display: flex;
+     height: 100vh;
+@@ -2695,6 +2701,7 @@ body.touch-window-active .main-content {
+ .settings-menu-card[data-target="settings-group-touch"]:hover::before { background: #14b8a6; }
+ .settings-menu-card[data-target="settings-group-cashier"]:hover::before { background: #f43f5e; }
+ .settings-menu-card[data-target="settings-group-backup"]:hover::before { background: #3b82f6; }
++.settings-menu-card[data-target="settings-group-printing"]:hover::before { background: #10b981; }
+ 
+ /* Light mode adjustments */
+ .light-mode .settings-menu-card {
+@@ -2704,4 +2711,261 @@ body.touch-window-active .main-content {
+ .light-mode .settings-menu-card:hover {
+     box-shadow: 0 12px 24px -10px rgba(0, 0, 0, 0.1) !important;
+     border-color: rgba(16, 185, 129, 0.5) !important;
++}
++
++/* Report Chart Styling */
++#report-chart-container {
++    background: var(--surface-color);
++    border: var(--border-style);
++    border-radius: 12px;
++    box-shadow: var(--shadow);
++    transition: all 0.3s ease;
++}
++
++.report-chart-wrapper {
++    height: 180px;
++    width: 100%;
++}
++
++/* SVG Chart Elements */
++.chart-bar-rect {
++    fill: url(#barGradient);
++    cursor: pointer;
++    transition: fill 0.2s ease, filter 0.2s ease;
++    filter: drop-shadow(0px 2px 4px rgba(16, 185, 129, 0.15));
++}
++
++.chart-bar-rect:hover {
++    fill: #34d399;
++    filter: drop-shadow(0px 4px 10px rgba(16, 185, 129, 0.6)) brightness(1.1);
++}
++
++.chart-grid-line {
++    stroke: rgba(255, 255, 255, 0.05);
++    stroke-width: 1;
++    stroke-dasharray: 4 4;
++}
++
++.light-mode .chart-grid-line {
++    stroke: rgba(0, 0, 0, 0.05);
++}
++
++.chart-axis-text {
++    fill: var(--text-muted);
++    font-size: 10px;
++    font-family: inherit;
++    font-weight: 600;
++}
++
++.chart-bar-value {
++    fill: var(--text-main);
++    font-size: 9px;
++    font-weight: 700;
++    text-anchor: middle;
++    opacity: 0;
++    transition: opacity 0.2s ease;
++    pointer-events: none;
++}
++
++.chart-bar-group:hover .chart-bar-value {
++    opacity: 1;
++}
++
++/* Premium Chart Tooltip */
++.chart-tooltip {
++    position: absolute;
++    background: rgba(15, 23, 42, 0.85);
++    backdrop-filter: blur(10px);
++    border: 1px solid rgba(255, 255, 255, 0.1);
++    color: white;
++    padding: 8px 12px;
++    border-radius: 8px;
++    font-size: 11px;
++    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
++    pointer-events: none;
++    z-index: 100;
++    display: none;
++    opacity: 0;
++    transition: opacity 0.15s ease;
++    line-height: 1.4;
++}
++
++.light-mode .chart-tooltip {
++    background: rgba(255, 255, 255, 0.9);
++    color: #1e293b;
++    border: 1px solid rgba(0, 0, 0, 0.08);
++    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
++}
++
++/* Yazd─▒rma Tercihleri & Canl─▒ Fi┼ş ├ûnizleme Stilleri */
++.receipt-paper-preview {
++    background: #ffffff !important;
++    color: #1e293b !important;
++    font-family: 'Courier New', Courier, monospace !important;
++    font-size: 11px !important;
++    padding: 12px 10px !important;
++    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4) !important;
++    border-radius: 4px !important;
++    box-sizing: border-box !important;
++    display: flex !important;
++    flex-direction: column !important;
++    gap: 6px !important;
++    position: relative !important;
++    border-top: 4px solid var(--primary-color) !important;
++    transition: width 0.2s ease !important;
++}
++
++/* Fi┼ş boyutlar─▒ */
++.receipt-paper-preview.size-58mm {
++    width: 200px !important;
++}
++
++.receipt-paper-preview.size-80mm {
++    width: 280px !important;
++}
++
++.receipt-paper-preview.size-A4 {
++    width: 320px !important; /* Scaled down for preview container fit */
++    font-size: 10px !important;
++    border-top: 4px solid #3b82f6 !important;
++}
++
++/* Kesik kenar (termal ka─ş─▒t efekti) */
++.receipt-paper-preview::after {
++    content: '' !important;
++    position: absolute !important;
++    bottom: -6px !important;
++    left: 0 !important;
++    width: 100% !important;
++    height: 6px !important;
++    background: linear-gradient(-45deg, transparent 4px, #ffffff 4px), linear-gradient(45deg, transparent 4px, #ffffff 4px) !important;
++    background-size: 8px 12px !important;
++    background-repeat: repeat-x !important;
++}
++
++/* Fi┼ş ─░├ğerik Elemanlar─▒ */
++.receipt-preview-header {
++    text-align: center !important;
++    border-bottom: 1px dashed #cbd5e1 !important;
++    padding-bottom: 6px !important;
++    margin-bottom: 2px !important;
++}
++
++.receipt-preview-logo {
++    font-size: 24px !important;
++    color: var(--primary-color) !important;
++    margin-bottom: 2px !important;
++}
++
++.receipt-preview-title {
++    font-weight: 800 !important;
++    font-size: 12px !important;
++    text-transform: uppercase !important;
++    margin: 2px 0 !important;
++}
++
++.receipt-preview-address {
++    font-size: 9px !important;
++    color: #64748b !important;
++    line-height: 1.2 !important;
++    margin: 2px 0 !important;
++}
++
++.receipt-preview-meta {
++    display: flex !important;
++    flex-direction: column !important;
++    gap: 2px !important;
++    font-size: 9px !important;
++    color: #475569 !important;
++    padding: 4px 0 !important;
++    border-bottom: 1px dashed #cbd5e1 !important;
++}
++
++.receipt-preview-meta-row {
++    display: flex !important;
++    justify-content: space-between !important;
++}
++
++.receipt-preview-items {
++    padding: 4px 0 !important;
++    border-bottom: 1px dashed #cbd5e1 !important;
++    display: flex !important;
++    flex-direction: column !important;
++    gap: 3px !important;
++}
++
++.receipt-preview-item-row {
++    display: flex !important;
++    justify-content: space-between !important;
++    font-size: 9.5px !important;
++}
++
++.receipt-preview-item-desc {
++    display: flex !important;
++    flex-direction: column !important;
++}
++
++.receipt-preview-totals {
++    display: flex !important;
++    flex-direction: column !important;
++    gap: 3px !important;
++    padding: 4px 0 !important;
++    font-size: 9.5px !important;
++}
++
++.receipt-preview-total-row {
++    display: flex !important;
++    justify-content: space-between !important;
++}
++
++.receipt-preview-total-row.grand-total {
++    font-weight: 800 !important;
++    font-size: 11px !important;
++    border-top: 1px solid #1e293b !important;
++    padding-top: 3px !important;
++    margin-top: 2px !important;
++}
++
++.receipt-preview-kdv-table {
++    width: 100% !important;
++    border-collapse: collapse !important;
++    font-size: 8px !important;
++    color: #64748b !important;
++    margin-top: 4px !important;
++    border: 1px solid #e2e8f0 !important;
++}
++
++.receipt-preview-kdv-table th,
++.receipt-preview-kdv-table td {
++    border: 1px solid #e2e8f0 !important;
++    padding: 2px !important;
++    text-align: right !important;
++}
++
++.receipt-preview-kdv-table th {
++    background: #f8fafc !important;
++    font-weight: 600 !important;
++    text-align: right !important;
++}
++
++.receipt-preview-footer {
++    text-align: center !important;
++    font-size: 9px !important;
++    color: #475569 !important;
++    margin-top: 6px !important;
++    padding-top: 6px !important;
++    border-top: 1px dashed #cbd5e1 !important;
++    white-space: pre-wrap !important;
++}
++
++.receipt-preview-barcode-container {
++    display: flex !important;
++    flex-direction: column !important;
++    align-items: center !important;
++    margin-top: 6px !important;
++}
++
++.receipt-preview-barcode-svg {
++    max-width: 100% !important;
++    height: auto !important;
+ }
+\ No newline at end of file

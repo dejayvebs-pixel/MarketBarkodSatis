@@ -1,0 +1,1 @@
+const db = require('./database.js'); db.initDb('C:\\Users\\DeJaWu\\AppData\\Roaming\\marketbarkodsatis\\market_data.sqlite'); db.productOps.addOrUpdate({barcode: '12345', name: 'Test Ürün', price: 10, stock: 50}); console.log('Products:', db.productOps.getAll().length, db.productOps.getByBarcode('12345').name);

@@ -1,0 +1,12 @@
+Searching AppData folders...
+APPDATA env: "C:\Users\Karap\AppData\Roaming"
+
+Matching folders in APPDATA:
+De-Ja Market Yazılımları
+
+--- De-Ja Market Yazılımları files: ---
+app_runtime.log
+
+Copied: app_runtime.log
+
+Done.

@@ -279,6 +279,12 @@ body {
     transition: background-color 0.3s, color 0.3s;
 }
 
+select option {
+    background-color: var(--surface-color);
+    color: var(--text-main);
+}
+
+
 .app-container {
     display: flex;
     height: 100vh;
@@ -304,7 +310,6 @@ body {
 }
 
 .sidebar.collapsed #app-logo-text,
-.sidebar.collapsed .nav-btn span:not(.material-symbols-rounded),
 .sidebar.collapsed .user-info,
 .sidebar.collapsed #license-toggle,
 .sidebar.collapsed #license-details {
@@ -313,8 +318,18 @@ body {
 
 .sidebar.collapsed .nav-btn {
     justify-content: center;
-    padding: 12px 0;
+    padding: 8px 0;
     border-radius: 12px;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.sidebar.collapsed .nav-btn span:not(.material-symbols-rounded) {
+    font-size: 9px;
+    text-transform: uppercase;
+    font-weight: 700;
+    text-align: center;
+    line-height: 1.1;
 }
 
 .sidebar.collapsed .nav-btn .material-symbols-rounded {
@@ -553,19 +568,37 @@ nav {
 .theme-toggle {
     background: var(--surface-light);
     border: none;
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 48px;
     border-radius: 12px;
     color: var(--text-main);
     cursor: pointer;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 2px;
     transition: all 0.2s;
 }
 
+.theme-toggle .material-symbols-rounded {
+    font-size: 20px;
+    line-height: 1;
+}
+
+.theme-toggle-label {
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--text-muted);
+}
+
+.theme-toggle:hover .theme-toggle-label, .theme-toggle.active .theme-toggle-label {
+    color: white;
+}
+
 .theme-toggle:hover {
-    transform: rotate(15deg);
+    transform: translateY(-2px);
     background-color: var(--primary-color);
     color: white;
 }
@@ -1791,24 +1824,25 @@ nav {
     --touch-font-name: 10px;
     --touch-font-price: 11px;
     --touch-checkout-left-width: 180px;
-    --touch-payment-padding: 8px 12px;
-    --touch-total-font: 28px;
-    --touch-method-btn-padding: 6px;
-    --touch-method-btn-icon-size: 20px;
-    --touch-method-btn-text-size: 12px;
-    --touch-calculator-padding: 6px 8px;
-    --touch-calculator-margin: 6px;
-    --touch-cash-received-width: 90px;
-    --touch-finalize-height: 42px;
-    --touch-finalize-font: 14px;
-    --touch-clear-cart-padding: 6px;
-    --touch-price-check-height: 38px;
+    --touch-checkout-panel-height: 250px;
+    --touch-payment-padding: 6px 8px;
+    --touch-total-font: 24px;
+    --touch-method-btn-padding: 4px;
+    --touch-method-btn-icon-size: 18px;
+    --touch-method-btn-text-size: 11px;
+    --touch-calculator-padding: 4px 6px;
+    --touch-calculator-margin: 4px;
+    --touch-cash-received-width: 85px;
+    --touch-finalize-height: 36px;
+    --touch-finalize-font: 13px;
+    --touch-clear-cart-padding: 4px;
+    --touch-price-check-height: 32px;
     --touch-cart-item-padding: 4px 8px;
     --touch-cart-item-gap: 6px;
 
     display: grid !important;
     grid-template-columns: var(--touch-panel-left-width) 1fr !important;
-    grid-template-rows: 1fr auto !important;
+    grid-template-rows: 1fr var(--touch-checkout-panel-height, 250px) !important;
     gap: 8px !important;
     height: calc(100vh - var(--header-height) - 12px) !important;
     overflow: hidden !important;
@@ -1847,28 +1881,65 @@ nav {
     grid-row: 2 !important;
     display: grid !important;
     grid-template-columns: var(--touch-checkout-left-width) var(--touch-numpad-width) 1fr !important;
-    grid-template-rows: auto auto !important;
-    gap: 8px !important;
-    margin-top: 4px !important;
+    grid-template-rows: 1fr auto !important;
+    gap: 6px !important;
+    margin-top: 0 !important;
+    height: var(--touch-checkout-panel-height, 250px) !important;
+    max-height: var(--touch-checkout-panel-height, 250px) !important;
     min-height: 0 !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
 }
 
 #sales-view.touch-pos-mode .pricing-card {
     grid-column: 1 !important;
     grid-row: 1 !important;
     height: 100% !important;
-    padding: 10px !important;
+    padding: 6px 8px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    box-sizing: border-box !important;
 }
 
 #sales-view.touch-pos-mode .pricing-card h2 {
     font-size: var(--touch-total-font) !important;
 }
 
-#sales-view.touch-pos-mode #price-check-btn {
+#sales-view.touch-pos-mode #finalize-sale {
     grid-column: 1 !important;
     grid-row: 2 !important;
     margin-top: 0 !important;
-    height: var(--touch-price-check-height) !important;
+    height: var(--touch-finalize-height, 36px) !important;
+    font-size: var(--touch-finalize-font, 14px) !important;
+    font-weight: 800 !important;
+    border-radius: 8px !important;
+    background: #10b981 !important;
+    color: white !important;
+    box-shadow: 0 4px 10px rgba(16, 185, 129, 0.3) !important;
+}
+
+#sales-view.touch-pos-mode .payment-methods .action-card-btn {
+    padding: 3px 1px !important;
+    border-radius: 6px !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+}
+
+#sales-view.touch-pos-mode .payment-methods .action-card-btn .material-symbols-rounded {
+    font-size: 16px !important;
+}
+
+#sales-view.touch-pos-mode .payment-methods .action-card-btn .action-btn-label {
+    font-size: 9px !important;
+    font-weight: 800 !important;
+    letter-spacing: -0.2px !important;
+    white-space: nowrap !important;
+}
+
+#sales-view.touch-pos-mode #view-suspended-btn .action-btn-label {
+    font-size: 7.5px !important;
+    letter-spacing: -0.3px !important;
 }
 
 #sales-view.touch-pos-mode .touch-numpad {
@@ -1877,7 +1948,7 @@ nav {
     display: grid !important;
     grid-template-columns: repeat(3, 1fr) !important;
     grid-template-rows: repeat(5, 1fr) !important;
-    gap: 4px !important;
+    gap: 3px !important;
     height: 100% !important;
 }
 
@@ -1890,15 +1961,24 @@ nav {
     flex-direction: column !important;
     justify-content: space-between !important;
     padding: var(--touch-payment-padding) !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
 }
 
 #sales-view.touch-pos-mode .payment-methods p {
-    margin-bottom: 4px !important;
+    margin-bottom: 2px !important;
+    font-size: 11px !important;
+}
+
+#sales-view.touch-pos-mode #refund-mode-btn {
+    padding: 4px 6px !important;
+    font-size: 11px !important;
+    margin-bottom: 3px !important;
 }
 
 #sales-view.touch-pos-mode .payment-methods .method-btn {
     padding: var(--touch-method-btn-padding) !important;
-    border-radius: 8px !important;
+    border-radius: 6px !important;
 }
 
 #sales-view.touch-pos-mode .payment-methods .method-btn span {
@@ -1917,31 +1997,36 @@ nav {
 #sales-view.touch-pos-mode #cash-received {
     width: 100% !important;
     max-width: var(--touch-cash-received-width) !important;
-    padding: 6px 18px 6px 18px !important;
-    font-size: 13px !important;
+    padding: 4px 14px 4px 14px !important;
+    font-size: 12px !important;
 }
 
 #sales-view.touch-pos-mode .quick-cash-buttons {
     margin-bottom: var(--touch-calculator-margin) !important;
 }
 
+#sales-view.touch-pos-mode .quick-cash-buttons button img {
+    max-height: 22px !important;
+    object-fit: contain !important;
+}
+
 #sales-view.touch-pos-mode #change-display {
-    padding: 4px 8px !important;
+    padding: 2px 6px !important;
 }
 
 #sales-view.touch-pos-mode #change-amount {
-    font-size: 15px !important;
+    font-size: 14px !important;
 }
 
 #sales-view.touch-pos-mode #finalize-sale {
     height: var(--touch-finalize-height) !important;
     font-size: var(--touch-finalize-font) !important;
-    border-radius: 10px !important;
+    border-radius: 8px !important;
 }
 
 #sales-view.touch-pos-mode #clear-cart {
     padding: var(--touch-clear-cart-padding) !important;
-    margin-top: 4px !important;
+    margin-top: 2px !important;
 }
 
 #sales-view.touch-pos-mode .items-grid {
@@ -2097,6 +2182,7 @@ nav {
     --touch-font-name: 9px;
     --touch-font-price: 10px;
     --touch-checkout-left-width: 260px;
+    --touch-checkout-panel-height: 240px;
     --touch-numpad-width: 140px;
     --touch-numpad-btn-height: 28px;
     --touch-numpad-font: 12px;
@@ -2124,6 +2210,7 @@ nav {
     --touch-font-name: 9.5px;
     --touch-font-price: 10.5px;
     --touch-checkout-left-width: 310px;
+    --touch-checkout-panel-height: 255px;
     --touch-numpad-width: 170px;
     --touch-numpad-btn-height: 32px;
     --touch-numpad-font: 14px;
@@ -2151,6 +2238,7 @@ nav {
     --touch-font-name: 12px;
     --touch-font-price: 13px;
     --touch-checkout-left-width: 410px;
+    --touch-checkout-panel-height: 285px;
     --touch-numpad-width: 220px;
     --touch-numpad-btn-height: 42px;
     --touch-numpad-font: 18px;
@@ -2695,6 +2783,7 @@ body.touch-window-active .main-content {
 .settings-menu-card[data-target="settings-group-touch"]:hover::before { background: #14b8a6; }
 .settings-menu-card[data-target="settings-group-cashier"]:hover::before { background: #f43f5e; }
 .settings-menu-card[data-target="settings-group-backup"]:hover::before { background: #3b82f6; }
+.settings-menu-card[data-target="settings-group-printing"]:hover::before { background: #10b981; }
 
 /* Light mode adjustments */
 .light-mode .settings-menu-card {
@@ -2704,4 +2793,561 @@ body.touch-window-active .main-content {
 .light-mode .settings-menu-card:hover {
     box-shadow: 0 12px 24px -10px rgba(0, 0, 0, 0.1) !important;
     border-color: rgba(16, 185, 129, 0.5) !important;
+}
+
+/* Report Chart Styling */
+#report-chart-container {
+    background: var(--surface-color);
+    border: var(--border-style);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    transition: all 0.3s ease;
+}
+
+.report-chart-wrapper {
+    height: 180px;
+    width: 100%;
+}
+
+/* SVG Chart Elements */
+.chart-bar-rect {
+    fill: url(#barGradient);
+    cursor: pointer;
+    transition: fill 0.2s ease, filter 0.2s ease;
+    filter: drop-shadow(0px 2px 4px rgba(16, 185, 129, 0.15));
+}
+
+.chart-bar-rect:hover {
+    fill: #34d399;
+    filter: drop-shadow(0px 4px 10px rgba(16, 185, 129, 0.6)) brightness(1.1);
+}
+
+.chart-grid-line {
+    stroke: rgba(255, 255, 255, 0.05);
+    stroke-width: 1;
+    stroke-dasharray: 4 4;
+}
+
+.light-mode .chart-grid-line {
+    stroke: rgba(0, 0, 0, 0.05);
+}
+
+.chart-axis-text {
+    fill: var(--text-muted);
+    font-size: 10px;
+    font-family: inherit;
+    font-weight: 600;
+}
+
+.chart-bar-value {
+    fill: var(--text-main);
+    font-size: 9px;
+    font-weight: 700;
+    text-anchor: middle;
+    opacity: 0;
+    transition: opacity 0.2s ease;
+    pointer-events: none;
+}
+
+.chart-bar-group:hover .chart-bar-value {
+    opacity: 1;
+}
+
+/* Premium Chart Tooltip */
+.chart-tooltip {
+    position: absolute;
+    background: rgba(15, 23, 42, 0.85);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: white;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 11px;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
+    pointer-events: none;
+    z-index: 100;
+    display: none;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    line-height: 1.4;
+}
+
+.light-mode .chart-tooltip {
+    background: rgba(255, 255, 255, 0.9);
+    color: #1e293b;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+}
+
+/* Yazdırma Tercihleri & Canlı Fiş Önizleme Stilleri */
+.receipt-paper-preview {
+    background: #ffffff !important;
+    color: #1e293b !important;
+    padding: 12px 10px !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4) !important;
+    border-radius: 4px !important;
+    box-sizing: border-box !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 6px !important;
+    position: relative !important;
+    border-top: 4px solid var(--primary-color) !important;
+    transition: width 0.2s ease !important;
+}
+
+/* Fiş boyutları */
+.receipt-paper-preview.size-58mm {
+    width: 200px !important;
+}
+
+.receipt-paper-preview.size-80mm {
+    width: 280px !important;
+}
+
+.receipt-paper-preview.size-A4 {
+    width: 320px !important; /* Scaled down for preview container fit */
+    border-top: 4px solid #3b82f6 !important;
+}
+
+/* Kesik kenar (termal kağıt efekti) */
+.receipt-paper-preview::after {
+    content: '' !important;
+    position: absolute !important;
+    bottom: -6px !important;
+    left: 0 !important;
+    width: 100% !important;
+    height: 6px !important;
+    background: linear-gradient(-45deg, transparent 4px, #ffffff 4px), linear-gradient(45deg, transparent 4px, #ffffff 4px) !important;
+    background-size: 8px 12px !important;
+    background-repeat: repeat-x !important;
+}
+
+/* Fiş İçerik Elemanları */
+.receipt-preview-header {
+    text-align: center !important;
+    border-bottom: 1px dashed #cbd5e1 !important;
+    padding-bottom: 6px !important;
+    margin-bottom: 2px !important;
+}
+
+.receipt-preview-logo {
+    font-size: 24px !important;
+    color: var(--primary-color) !important;
+    margin-bottom: 2px !important;
+}
+
+.receipt-preview-title {
+    font-weight: 800 !important;
+    font-size: 1.1em !important;
+    text-transform: uppercase !important;
+    margin: 2px 0 !important;
+}
+
+.receipt-preview-address {
+    font-size: 0.8em !important;
+    color: #64748b !important;
+    line-height: 1.2 !important;
+    margin: 2px 0 !important;
+}
+
+.receipt-preview-meta {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 2px !important;
+    font-size: 0.85em !important;
+    color: #475569 !important;
+    padding: 4px 0 !important;
+    border-bottom: 1px dashed #cbd5e1 !important;
+}
+
+.receipt-preview-meta-row {
+    display: flex !important;
+    justify-content: space-between !important;
+}
+
+.receipt-preview-items {
+    padding: 4px 0 !important;
+    border-bottom: 1px dashed #cbd5e1 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 3px !important;
+}
+
+.receipt-preview-item-row {
+    display: flex !important;
+    justify-content: space-between !important;
+    font-size: 0.85em !important;
+}
+
+.receipt-preview-item-desc {
+    display: flex !important;
+    flex-direction: column !important;
+}
+
+.receipt-preview-totals {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 3px !important;
+    padding: 4px 0 !important;
+    font-size: 0.85em !important;
+}
+
+.receipt-preview-total-row {
+    display: flex !important;
+    justify-content: space-between !important;
+}
+
+.receipt-preview-total-row.grand-total {
+    font-weight: 800 !important;
+    font-size: 1em !important;
+    border-top: 1px solid #1e293b !important;
+    padding-top: 3px !important;
+    margin-top: 2px !important;
+}
+
+.receipt-preview-kdv-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 0.75em !important;
+    color: #64748b !important;
+    margin-top: 4px !important;
+    border: 1px solid #e2e8f0 !important;
+}
+
+.receipt-preview-kdv-table th,
+.receipt-preview-kdv-table td {
+    border: 1px solid #e2e8f0 !important;
+    padding: 2px !important;
+    text-align: right !important;
+}
+
+.receipt-preview-kdv-table th {
+    background: #f8fafc !important;
+    font-weight: 600 !important;
+    text-align: right !important;
+}
+
+.receipt-preview-footer {
+    text-align: center !important;
+    font-size: 0.85em !important;
+    color: #475569 !important;
+    margin-top: 6px !important;
+    padding-top: 6px !important;
+    border-top: 1px dashed #cbd5e1 !important;
+    white-space: pre-wrap !important;
+}
+
+.receipt-preview-barcode-container {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    margin-top: 6px !important;
+}
+
+.receipt-preview-barcode-svg {
+    max-width: 100% !important;
+    height: auto !important;
+}
+
+/* --- Performans Modu (Düşük Sistem) --- */
+body.performance-mode * {
+    transition: none !important;
+    animation: none !important;
+    box-shadow: none !important;
+}
+
+body.performance-mode .modal,
+body.performance-mode .chart-tooltip,
+body.performance-mode .glass-panel {
+    backdrop-filter: none !important;
+    background: rgba(15, 23, 42, 0.98) !important;
+}
+
+body.performance-mode.light-mode .modal,
+body.performance-mode.light-mode .chart-tooltip,
+body.performance-mode.light-mode .glass-panel {
+    background: rgba(255, 255, 255, 0.98) !important;
+}
+
+/* --- Canlı Terazi Şeridi (Live Scale Strip) Stilleri --- */
+.live-scale-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--surface-color);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 6px 12px;
+    margin-bottom: 8px;
+    box-shadow: var(--shadow-sm);
+    transition: all 0.2s ease;
+}
+
+.live-scale-strip .scale-info-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.live-scale-strip .scale-icon {
+    font-size: 20px;
+    color: var(--primary-color);
+}
+
+.live-scale-strip .scale-label {
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--text-muted);
+    letter-spacing: 0.5px;
+}
+
+.live-scale-strip .scale-weight-display {
+    font-size: 18px;
+    font-weight: 900;
+    font-family: 'Inter', system-ui, sans-serif;
+    color: var(--primary-color);
+    background: rgba(16, 185, 129, 0.08);
+    padding: 2px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(16, 185, 129, 0.2);
+    min-width: 90px;
+    text-align: center;
+}
+
+.live-scale-strip .scale-badge {
+    font-size: 10px;
+    font-weight: 800;
+    padding: 3px 8px;
+    border-radius: 6px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+
+.live-scale-strip .scale-badge.stable {
+    background: rgba(16, 185, 129, 0.15);
+    color: var(--primary-color);
+    border: 1px solid var(--primary-color);
+}
+
+.live-scale-strip .scale-badge.unstable {
+    background: rgba(245, 158, 11, 0.15);
+    color: #f59e0b;
+    border: 1px solid #f59e0b;
+}
+
+.live-scale-strip .scale-info-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.live-scale-strip .scale-status-text {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--bg-color);
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: var(--border-style);
+}
+
+.live-scale-strip .btn-scale-action {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--bg-color);
+    border: 1px solid var(--border-color);
+    color: var(--text-main);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.live-scale-strip .btn-scale-action:hover {
+    background: var(--primary-color);
+    color: white;
+    border-color: var(--primary-color);
+}
+
+.live-scale-strip .btn-scale-action.primary-scale-btn {
+    background: linear-gradient(135deg, #10b981, #059669);
+    color: white;
+    border: none;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 4px 10px;
+    box-shadow: 0 2px 8px rgba(16, 185, 129, 0.35);
+    margin-left: 6px;
+}
+
+.live-scale-strip .btn-scale-action.primary-scale-btn:hover {
+    background: linear-gradient(135deg, #059669, #047857);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(16, 185, 129, 0.45);
+}
+
+.live-scale-strip .btn-scale-action.primary-scale-btn:active {
+    transform: translateY(0);
+}
+
+/* --- Sanal Dokunmatik Klavye Stilleri --- */
+.virtual-keyboard-panel {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 750px;
+    max-width: 95vw;
+    z-index: 10010;
+    background: var(--surface-color);
+    border: 2px solid var(--primary-color);
+    border-radius: 12px;
+    box-shadow: 0 15px 50px rgba(0, 0, 0, 0.5);
+    padding: 10px 16px 14px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.2s ease, visibility 0.2s ease;
+}
+
+.virtual-keyboard-panel.active {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+}
+
+/* Remove bottom padding pushing main content */
+body.vk-active #sales-view {
+    padding-bottom: 0;
+}
+
+.vk-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border-color);
+    cursor: grab;
+}
+
+.vk-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.vk-auto-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.vk-btn-close-header {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 4px;
+}
+
+.vk-btn-close-header:hover {
+    color: var(--danger);
+}
+
+.vk-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 1100px;
+    margin: 0 auto;
+    width: 100%;
+}
+
+.vk-row {
+    display: flex;
+    justify-content: center;
+    gap: 5px;
+    width: 100%;
+}
+
+.vk-btn {
+    flex: 1;
+    min-width: 32px;
+    height: 42px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-color);
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.1s ease;
+    box-shadow: var(--shadow-sm);
+}
+
+.vk-btn:hover {
+    background: var(--primary-color);
+    color: white;
+    border-color: var(--primary-color);
+    transform: translateY(-1px);
+}
+
+.vk-btn:active {
+    transform: translateY(1px);
+    opacity: 0.85;
+}
+
+.vk-btn-shift.active {
+    background: var(--primary-color) !important;
+    color: white !important;
+    border-color: var(--primary-color) !important;
+}
+
+.vk-btn-space {
+    flex: 4;
+}
+
+.vk-btn-enter {
+    flex: 1.5;
+    background: var(--primary-color) !important;
+    color: white !important;
+    border-color: var(--primary-color) !important;
+}
+
+.vk-btn-backspace {
+    flex: 1.2;
+    background: rgba(239, 68, 68, 0.12);
+    color: var(--danger);
+    border-color: rgba(239, 68, 68, 0.3);
+}
+
+.vk-btn-backspace:hover {
+    background: var(--danger) !important;
+    color: white !important;
+}
+
+.vk-btn-mode {
+    flex: 1.2;
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--accent-color);
 }

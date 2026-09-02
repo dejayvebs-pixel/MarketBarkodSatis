@@ -1,0 +1,1 @@
+const path = require('path'); const fs = require('fs'); const dbPath = 'C:\\Users\\DeJaWu\\AppData\\Roaming\\marketbarkodsatis\\market_data.json'; console.log('Exists?', fs.existsSync(dbPath)); const db = require('./database.js'); db.initDb('C:\\Users\\DeJaWu\\AppData\\Roaming\\marketbarkodsatis\\market_data.sqlite'); console.log('Products:', db.productOps.getAll().length);

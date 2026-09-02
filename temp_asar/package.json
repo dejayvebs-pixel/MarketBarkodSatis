@@ -1,0 +1,16 @@
+{
+  "name": "marketbarkodsatis",
+  "version": "2.9.0",
+  "description": "Profesyonel Market Barkod Satış ve Stok Yönetim Yazılımı",
+  "main": "main.js",
+  "author": "De-Ja Yazılım Sistemleri",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "socket.io": "^4.8.3",
+    "xlsx": "^0.18.5",
+    "electron-updater": "^6.2.1"
+  }
+}

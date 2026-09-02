@@ -1,0 +1,1 @@
+const fs = require('fs'); const data = JSON.parse(fs.readFileSync('C:\\Users\\DeJaWu\\AppData\\Roaming\\marketbarkodsatis\\market_data_eski_yedek.json', 'utf8')); console.log('JSON Products:', data.products.length);

@@ -3,11 +3,11 @@ const { ipcRenderer } = require('electron');
 const { showToast, showCustomConfirm } = require('./utils');
 const { addNotification } = require('./notifications');
 
-async function checkout(cart, total, paymentMethod = 'Nakit', cashierName = '') {
+async function checkout(cart, total, paymentMethod = 'Nakit', cashierName = '', discount = 0) {
     if (cart.length === 0) return false;
     
     try {
-        const saleId = await ipcRenderer.invoke('complete-sale', { total, items: cart, paymentMethod, cashier: cashierName });
+        const saleId = await ipcRenderer.invoke('complete-sale', { total, items: cart, paymentMethod, cashier: cashierName, discount: discount || 0 });
         if (saleId) {
             addNotification(`Satış Tamamlandı: ${total.toFixed(2)} ₺`, "sale");
             return saleId;
@@ -95,12 +95,20 @@ async function importExcel() {
 
 async function performBackup() {
     try {
-        const result = await ipcRenderer.invoke('perform-backup');
-        if (result) {
-            showToast("Yedekleme başarılı.");
-            addNotification("Sistem yedeği alındı.", "sync");
+        // perform-backup IPC kanalı kaldırıldı; doğrudan renderer'daki runBackup kullanılıyor
+        if (typeof window.runBackup === 'function') {
+            const result = await window.runBackup(true);
+            if (result) {
+                showToast("Yedekleme başarılı.");
+                addNotification("Sistem yedeği alındı.", "sync");
+            } else {
+                showToast("Yedekleme sırasında bir sorun oluştu.", "error");
+            }
+        } else {
+            showToast("Yedekleme fonksiyonu bulunamadı.", "error");
         }
     } catch (err) {
+        console.error("performBackup error:", err);
         showToast("Yedekleme hatası.", "error");
     }
 }
