@@ -1,8 +1,12 @@
-Exit Code: null
+Exit Code: 0
 
 STDOUT:
 
+Uygulama zaten açık. İkinci örnek sonlandırılıyor.
+SQLite Database initialized at: C:\Users\DeJaWu\AppData\Roaming\De-Ja Market Yazılımları\market_data.sqlite
+Sync server running on port 3000
 
 
 STDERR:
+[14984:0902/085117.942:ERROR:process_singleton_win.cc(464)] Lock file can not be created! Error code: 32
 

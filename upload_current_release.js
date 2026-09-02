@@ -37,16 +37,7 @@ const filesToUpload = [
         localName: `marketbarkodsatis-setup-${version}-x64.exe.blockmap`,
         remoteName: `marketbarkodsatis-setup-${version}-x64.exe.blockmap`,
         contentType: "application/octet-stream"
-    },
-    {
-        localName: `marketbarkodsatis-setup-${version}-ia32.exe`,
-        remoteName: `marketbarkodsatis-setup-${version}-ia32.exe`,
-        contentType: "application/x-msdownload"
-    },
-    {
-        localName: `marketbarkodsatis-setup-${version}-ia32.exe.blockmap`,
-        remoteName: `marketbarkodsatis-setup-${version}-ia32.exe.blockmap`,
-        contentType: "application/octet-stream"
+    }
     }
 ];
 
