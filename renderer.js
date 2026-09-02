@@ -1744,7 +1744,7 @@ async function init() {
         if (virtualKeyboardManager) virtualKeyboardManager.init(utils);
         if (loginUIController) loginUIController.init(ipcRenderer, utils);
         setupTouchRefundMode();
-        window.initAutoBackup().catch(console.error);
+        window.initAutoBackup(true).catch(console.error);
         
         const updateClock = () => {
             const t = document.getElementById('current-time');
@@ -2904,8 +2904,8 @@ function setupEventListeners() {
             renderCart(); // Refresh cart UI with new KDV label
             renderQuickButtons(); // Refresh quick buttons grid
             
-            // Yeni yedekleme sıklığı ayarlarına göre otomatik yedeklemeyi yeniden başlat
-            window.initAutoBackup().catch(console.error);
+            // Yeni yedekleme sıklığı ayarlarına göre otomatik yedekleme zamanlayıcısını güncelle (ayar kaydetmede zorunlu yedek alma)
+            window.initAutoBackup(false).catch(console.error);
             
             const salesView = document.getElementById('sales-view');
             if (salesView && salesView.classList.contains('touch-pos-mode')) {
@@ -5122,12 +5122,12 @@ window.runBackup = async (isManual = false) => {
 
 let autoBackupIntervalId = null;
 
-window.initAutoBackup = async () => {
+window.initAutoBackup = async (isAppStartup = false) => {
     if (autoBackupIntervalId) {
         clearInterval(autoBackupIntervalId);
     }
 
-    const checkAndRunBackup = async (isAppStartup = false) => {
+    const checkAndRunBackup = async (forceRun = false) => {
         const interval = localStorage.getItem('backupInterval') || '24';
         if (interval === 'none') return;
         
@@ -5135,7 +5135,7 @@ window.initAutoBackup = async () => {
         const now = Date.now();
         const intervalMs = parseInt(interval) * 60 * 60 * 1000;
         
-        if (isAppStartup || (now - lastBackup >= intervalMs)) {
+        if (forceRun || (now - lastBackup >= intervalMs)) {
             console.log('Otomatik yedekleme tetikleniyor...');
             if (typeof utils !== 'undefined' && utils.showToast) {
                 utils.showToast("Otomatik yedekleme arka planda alınıyor...", "info");
@@ -5159,7 +5159,7 @@ window.initAutoBackup = async () => {
     };
 
     // Uygulama her açıldığında kontrol et ve yedeği al (isAppStartup = true)
-    await checkAndRunBackup(true);
+    await checkAndRunBackup(isAppStartup);
 
     // Sonrasında her 10 dakikada bir kontrol et
     autoBackupIntervalId = setInterval(() => checkAndRunBackup(false), 10 * 60 * 1000);
